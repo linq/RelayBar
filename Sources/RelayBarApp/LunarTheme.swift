@@ -1,0 +1,696 @@
+import AppKit
+import RelayCore
+import SwiftUI
+
+enum LunarColors {
+    // Raw Lunar palette (sRGB values from lunar-design/references/palette.md)
+    static let darkMauve = Color(red: 0.165, green: 0.145, blue: 0.169)
+    static let blackMauve = Color(red: 0.118, green: 0.106, blue: 0.122)
+    static let mauve = Color(red: 0.239, green: 0.188, blue: 0.298)
+    static let mauveDeep = Color(red: 0.184, green: 0.145, blue: 0.235)
+    static let rouge = Color(red: 0.589, green: 0.358, blue: 0.394)
+    static let rougeDeep = Color(red: 0.482, green: 0.286, blue: 0.322)
+    static let lunarYellow = Color(red: 1.000, green: 0.835, blue: 0.525)
+    static let sunYellow = Color(red: 0.992, green: 0.711, blue: 0.227)
+    static let warmGoldDark = Color(red: 0.780, green: 0.525, blue: 0.125)
+    static let mintGreen = Color(red: 0.329, green: 0.827, blue: 0.506)
+    static let mintLight = Color(red: 0.145, green: 0.667, blue: 0.369)
+    static let coralRed = Color(red: 0.835, green: 0.365, blue: 0.361)
+    static let alertRed = Color(red: 0.949, green: 0.255, blue: 0.302)
+    static let alertRedDark = Color(red: 0.976, green: 0.416, blue: 0.435)
+    static let softGray = Color(red: 0.933, green: 0.937, blue: 0.953)
+
+    // Light-mode canvas support colors
+    static let lightCanvas = Color(red: 1.0, green: 1.0, blue: 1.0)
+    static let lightInsetFill = Color(red: 0.957, green: 0.957, blue: 0.969)
+    static let lightReadoutFill = Color(red: 0.945, green: 0.949, blue: 0.961)
+    static let lightTextPrimary = Color(red: 0.165, green: 0.145, blue: 0.196)
+    static let lightWordmark = Color(red: 0.875, green: 0.671, blue: 0.310)
+    static let whiteInk = Color(red: 1.0, green: 1.0, blue: 1.0)
+
+    // Dynamic AppKit colors resolved from effective appearance
+    static let dynamicWindowBackground = NSColor(name: nil) { appearance in
+        let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        return isDark
+            ? NSColor(red: 0.165, green: 0.145, blue: 0.169, alpha: 1.0)
+            : NSColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 1.0)
+    }
+
+    static let statusBarWarningNSColor = NSColor(name: nil) { appearance in
+        let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        return isDark
+            ? NSColor(red: 0.992, green: 0.711, blue: 0.227, alpha: 1.0) // sunYellow
+            : NSColor(red: 0.780, green: 0.525, blue: 0.125, alpha: 1.0) // warmGoldDark
+    }
+
+    static let statusBarAlertNSColor = NSColor(name: nil) { appearance in
+        let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        return isDark
+            ? NSColor(red: 0.976, green: 0.416, blue: 0.435, alpha: 1.0) // alertRedDark
+            : NSColor(red: 0.880, green: 0.200, blue: 0.250, alpha: 1.0) // deep alert red on light menu bar
+    }
+
+    static let statusBarMutedNSColor = NSColor(name: nil) { appearance in
+        let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        return isDark
+            ? NSColor(white: 1.0, alpha: 0.48)
+            : NSColor(red: 0.239, green: 0.188, blue: 0.298, alpha: 0.48)
+    }
+}
+
+struct LunarPalette: Sendable {
+    let colorScheme: ColorScheme
+
+    var isDark: Bool {
+        colorScheme == .dark
+    }
+
+    // Main window semantic tokens
+    var canvas: Color {
+        isDark ? LunarColors.darkMauve : LunarColors.lightCanvas
+    }
+
+    var insetFill: Color {
+        isDark ? Color.white.opacity(0.055) : LunarColors.lightInsetFill
+    }
+
+    var readoutFill: Color {
+        isDark ? Color.white.opacity(0.085) : LunarColors.lightReadoutFill
+    }
+
+    var pillBackground: Color {
+        isDark ? Color.white.opacity(0.10) : LunarColors.softGray
+    }
+
+    var tabTrackFill: Color {
+        isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.06)
+    }
+
+    var tabActiveFill: Color {
+        isDark ? Color.white.opacity(0.16) : LunarColors.lightCanvas
+    }
+
+    var heroTop: Color {
+        isDark ? LunarColors.rouge : LunarColors.mauve
+    }
+
+    var heroBottom: Color {
+        isDark ? LunarColors.rougeDeep : LunarColors.mauveDeep
+    }
+
+    var hairline: Color {
+        isDark ? Color.white.opacity(0.10) : LunarColors.mauve.opacity(0.09)
+    }
+
+    var sectionFill: Color {
+        isDark ? Color.white.opacity(0.025) : Color.black.opacity(0.015)
+    }
+
+    var textPrimary: Color {
+        isDark ? Color.white.opacity(0.94) : LunarColors.lightTextPrimary
+    }
+
+    var textSecondary: Color {
+        isDark ? Color.white.opacity(0.62) : LunarColors.mauve.opacity(0.62)
+    }
+
+    var textTertiary: Color {
+        isDark ? Color.white.opacity(0.40) : LunarColors.mauve.opacity(0.40)
+    }
+
+    var wordmark: Color {
+        isDark ? LunarColors.lunarYellow : LunarColors.lightWordmark
+    }
+
+    var accentGold: Color {
+        isDark ? LunarColors.lunarYellow : LunarColors.sunYellow
+    }
+
+    var accentGoldText: Color {
+        isDark ? LunarColors.lunarYellow : LunarColors.warmGoldDark
+    }
+
+    var inkOnGold: Color {
+        LunarColors.mauveDeep
+    }
+
+    var inkOnFilledAccent: Color {
+        LunarColors.whiteInk
+    }
+
+    var mint: Color {
+        isDark ? LunarColors.mintGreen : LunarColors.mintLight
+    }
+
+    var coral: Color {
+        LunarColors.coralRed
+    }
+
+    var warning: Color {
+        isDark ? LunarColors.sunYellow : LunarColors.warmGoldDark
+    }
+
+    var danger: Color {
+        isDark ? LunarColors.alertRedDark : LunarColors.alertRed
+    }
+
+    var meterTrack: Color {
+        isDark ? Color.white.opacity(0.11) : LunarColors.mauve.opacity(0.09)
+    }
+
+    var heroMeterTrack: Color {
+        isDark ? Color.black.opacity(0.22) : Color.black.opacity(0.24)
+    }
+
+    var shadowTint: Color {
+        Color.black.opacity(isDark ? 0.22 : 0.08)
+    }
+
+    // Floating vibrancy panel semantic tokens
+    var vibrancyHairline: Color {
+        isDark ? Color.white.opacity(0.11) : LunarColors.mauve.opacity(0.11)
+    }
+
+    var vibrancyTrack: Color {
+        isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.10)
+    }
+
+    var vibrancyProgressFill: Color {
+        isDark ? LunarColors.lunarYellow : LunarColors.warmGoldDark
+    }
+
+    var vibrancyHoverFill: Color {
+        isDark ? Color.white.opacity(0.09) : Color.black.opacity(0.06)
+    }
+
+    var vibrancySubtleFill: Color {
+        isDark ? Color.white.opacity(0.055) : Color.black.opacity(0.04)
+    }
+
+    var vibrancyPillFill: Color {
+        isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.065)
+    }
+
+    var vibrancyDestructiveHoverFill: Color {
+        danger.opacity(isDark ? 0.16 : 0.11)
+    }
+
+    var vibrancyActiveGoldFill: Color {
+        isDark ? LunarColors.lunarYellow : LunarColors.sunYellow
+    }
+
+    var horizonDarkSweep: Color {
+        Color.white.opacity(0.065)
+    }
+
+    var horizonLightMauveSweep: Color {
+        LunarColors.mauve.opacity(0.055)
+    }
+
+    var horizonLightWarmSweep: Color {
+        LunarColors.lunarYellow.opacity(0.24)
+    }
+
+    func quotaColor(remainingPercent: Double?, limitReached: Bool = false) -> Color {
+        if limitReached {
+            return danger
+        }
+        guard let remainingPercent else {
+            return textTertiary
+        }
+        if remainingPercent <= 0.5 {
+            return danger
+        }
+        if remainingPercent < 20.0 {
+            return warning
+        }
+        return vibrancyProgressFill
+    }
+
+    func quotaValueTextColor(remainingPercent: Double?, limitReached: Bool = false) -> Color {
+        if limitReached {
+            return danger
+        }
+        guard let remainingPercent else {
+            return textTertiary
+        }
+        if remainingPercent <= 0.5 {
+            return danger
+        }
+        if remainingPercent < 20.0 {
+            return warning
+        }
+        return textPrimary
+    }
+}
+
+enum LunarTypography {
+    static func wordmark() -> Font {
+        .system(size: 19, weight: .heavy, design: .rounded)
+    }
+
+    static func versionBadge() -> Font {
+        .system(size: 9.5, weight: .bold, design: .rounded)
+    }
+
+    static func eyebrow() -> Font {
+        .system(size: 10.5, weight: .bold, design: .rounded)
+    }
+
+    static func panelTitle() -> Font {
+        .system(size: 13.5, weight: .bold, design: .rounded)
+    }
+
+    static func rowTitle() -> Font {
+        .system(size: 12, weight: .semibold, design: .rounded)
+    }
+
+    static func body() -> Font {
+        .system(size: 11.5, weight: .medium, design: .rounded)
+    }
+
+    static func caption() -> Font {
+        .system(size: 10.5, weight: .medium, design: .rounded)
+    }
+
+    static func metricDigit(size: CGFloat = 11.5, weight: Font.Weight = .semibold) -> Font {
+        .system(size: size, weight: weight, design: .rounded).monospacedDigit()
+    }
+
+    static func microBadge() -> Font {
+        .system(size: 9.5, weight: .semibold, design: .rounded)
+    }
+}
+
+struct LunarHorizonBackdrop: View {
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let palette = LunarPalette(colorScheme: colorScheme)
+        ZStack {
+            palette.canvas
+
+            GeometryReader { proxy in
+                let w = proxy.size.width
+                let h = proxy.size.height
+
+                if palette.isDark {
+                    Path { path in
+                        path.move(to: CGPoint(x: 0, y: h * 0.91))
+                        path.addQuadCurve(
+                            to: CGPoint(x: w, y: h * 0.75),
+                            control: CGPoint(x: w * 0.56, y: h * 0.86)
+                        )
+                        path.addLine(to: CGPoint(x: w, y: h))
+                        path.addLine(to: CGPoint(x: 0, y: h))
+                        path.closeSubpath()
+                    }
+                    .fill(palette.horizonDarkSweep)
+                } else {
+                    ZStack {
+                        Path { path in
+                            path.move(to: CGPoint(x: 0, y: h * 0.91))
+                            path.addQuadCurve(
+                                to: CGPoint(x: w, y: h * 0.75),
+                                control: CGPoint(x: w * 0.56, y: h * 0.86)
+                            )
+                            path.addLine(to: CGPoint(x: w, y: h))
+                            path.addLine(to: CGPoint(x: 0, y: h))
+                            path.closeSubpath()
+                        }
+                        .fill(palette.horizonLightMauveSweep)
+
+                        Path { path in
+                            path.move(to: CGPoint(x: 0, y: h * 0.84))
+                            path.addQuadCurve(
+                                to: CGPoint(x: w, y: h * 0.80),
+                                control: CGPoint(x: w * 0.44, y: h * 0.90)
+                            )
+                            path.addLine(to: CGPoint(x: w, y: h))
+                            path.addLine(to: CGPoint(x: 0, y: h))
+                            path.closeSubpath()
+                        }
+                        .fill(palette.horizonLightWarmSweep)
+                    }
+                }
+            }
+        }
+        .ignoresSafeArea()
+    }
+}
+
+struct LunarSectionFrame<Content: View>: View {
+    @Environment(\.colorScheme) private var colorScheme
+    let content: Content
+
+    init(@ViewBuilder content: () -> Content) {
+        self.content = content()
+    }
+
+    var body: some View {
+        let palette = LunarPalette(colorScheme: colorScheme)
+        content
+            .background(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(palette.sectionFill)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(palette.hairline, lineWidth: 1)
+            )
+    }
+}
+
+struct LunarSlimProgressBar: View {
+    @Environment(\.colorScheme) private var colorScheme
+    let fraction: Double?
+    let tint: Color
+
+    init(fraction: Double?, tint: Color) {
+        self.fraction = fraction
+        self.tint = tint
+    }
+
+    var body: some View {
+        let palette = LunarPalette(colorScheme: colorScheme)
+        let clamped = fraction.map { min(1.0, max(0.0, $0)) } ?? 0.0
+
+        GeometryReader { proxy in
+            ZStack(alignment: .leading) {
+                Capsule(style: .circular)
+                    .fill(palette.vibrancyTrack)
+
+                if fraction != nil && clamped > 0 {
+                    Capsule(style: .circular)
+                        .fill(tint)
+                        .frame(width: max(4, proxy.size.width * clamped))
+                        .animation(.easeOut(duration: 0.2), value: clamped)
+                }
+            }
+        }
+        .frame(height: 4)
+    }
+}
+
+@propertyWrapper
+struct ViewState<Value>: DynamicProperty {
+    private var storage: SwiftUI.State<Value>
+
+    init(wrappedValue: Value) {
+        self.storage = SwiftUI.State(wrappedValue: wrappedValue)
+    }
+
+    var wrappedValue: Value {
+        get { storage.wrappedValue }
+        nonmutating set { storage.wrappedValue = newValue }
+    }
+
+    var projectedValue: Binding<Value> {
+        storage.projectedValue
+    }
+}
+
+struct LunarStatusDot: View {
+    let color: Color
+    var size: CGFloat = 7
+    var isPulsing: Bool = false
+
+    @ViewState private var pulse = false
+
+    var body: some View {
+        ZStack {
+            if isPulsing {
+                Circle()
+                    .fill(color.opacity(0.32))
+                    .frame(width: size + 5, height: size + 5)
+                    .scaleEffect(pulse ? 1.15 : 0.78)
+                    .opacity(pulse ? 0.15 : 0.65)
+            }
+            Circle()
+                .fill(color)
+                .frame(width: size, height: size)
+        }
+        .frame(width: size + 5, height: size + 5)
+        .onAppear {
+            guard isPulsing else { return }
+            withAnimation(.easeInOut(duration: 1.05).repeatForever(autoreverses: true)) {
+                pulse = true
+            }
+        }
+    }
+}
+
+struct LunarVibrancyActionButtonStyle: ButtonStyle {
+    @Environment(\.colorScheme) private var colorScheme
+    let isDestructive: Bool
+
+    init(isDestructive: Bool = false) {
+        self.isDestructive = isDestructive
+    }
+
+    func makeBody(configuration: Configuration) -> some View {
+        VibrancyActionButtonBody(
+            configuration: configuration,
+            isDestructive: isDestructive,
+            palette: LunarPalette(colorScheme: colorScheme)
+        )
+    }
+
+    private struct VibrancyActionButtonBody: View {
+        let configuration: Configuration
+        let isDestructive: Bool
+        let palette: LunarPalette
+        @ViewState private var isHovering = false
+
+        var body: some View {
+            configuration.label
+                .font(LunarTypography.body())
+                .foregroundStyle(foregroundColor)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(backgroundColor)
+                )
+                .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .onHover { hovering in
+                    isHovering = hovering
+                }
+                .opacity(configuration.isPressed ? 0.78 : 1.0)
+        }
+
+        private var foregroundColor: Color {
+            if isDestructive {
+                return isHovering ? palette.danger : palette.textSecondary
+            }
+            return isHovering ? palette.textPrimary : palette.textSecondary
+        }
+
+        private var backgroundColor: Color {
+            guard isHovering || configuration.isPressed else {
+                return .clear
+            }
+            return isDestructive ? palette.vibrancyDestructiveHoverFill : palette.vibrancyHoverFill
+        }
+    }
+}
+
+struct LunarVibrancyIconButtonStyle: ButtonStyle {
+    @Environment(\.colorScheme) private var colorScheme
+    let isHighlighted: Bool
+
+    init(isHighlighted: Bool = false) {
+        self.isHighlighted = isHighlighted
+    }
+
+    func makeBody(configuration: Configuration) -> some View {
+        VibrancyIconButtonBody(
+            configuration: configuration,
+            isHighlighted: isHighlighted,
+            palette: LunarPalette(colorScheme: colorScheme)
+        )
+    }
+
+    private struct VibrancyIconButtonBody: View {
+        let configuration: Configuration
+        let isHighlighted: Bool
+        let palette: LunarPalette
+        @ViewState private var isHovering = false
+
+        var body: some View {
+            configuration.label
+                .foregroundStyle(isHighlighted ? palette.accentGoldText : (isHovering ? palette.textPrimary : palette.textSecondary))
+                .frame(width: 24, height: 24)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(isHovering || configuration.isPressed ? palette.vibrancyHoverFill : .clear)
+                )
+                .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .onHover { hovering in
+                    isHovering = hovering
+                }
+                .opacity(configuration.isPressed ? 0.75 : 1.0)
+        }
+    }
+}
+
+struct LunarPillButtonStyle: ButtonStyle {
+    @Environment(\.colorScheme) private var colorScheme
+
+    enum Tone {
+        case neutral
+        case gold
+        case coral
+        case danger
+    }
+
+    let tone: Tone
+
+    init(tone: Tone = .neutral) {
+        self.tone = tone
+    }
+
+    func makeBody(configuration: Configuration) -> some View {
+        let palette = LunarPalette(colorScheme: colorScheme)
+        configuration.label
+            .font(LunarTypography.body())
+            .foregroundStyle(foreground(palette))
+            .padding(.horizontal, 11)
+            .padding(.vertical, 5)
+            .background(
+                Capsule(style: .circular)
+                    .fill(background(palette))
+            )
+            .opacity(configuration.isPressed ? 0.82 : 1.0)
+    }
+
+    private func foreground(_ palette: LunarPalette) -> Color {
+        switch tone {
+        case .neutral:
+            return palette.textPrimary
+        case .gold:
+            return palette.inkOnGold
+        case .coral, .danger:
+            return palette.inkOnFilledAccent
+        }
+    }
+
+    private func background(_ palette: LunarPalette) -> Color {
+        switch tone {
+        case .neutral:
+            return palette.pillBackground
+        case .gold:
+            return palette.vibrancyActiveGoldFill
+        case .coral:
+            return palette.coral
+        case .danger:
+            return palette.danger
+        }
+    }
+}
+
+enum LunarFormatting {
+    static func percentString(_ value: Double?) -> String {
+        guard let value else { return "--" }
+        let rounded = Int(value.rounded())
+        return "\(min(100, max(0, rounded)))%"
+    }
+
+    static func compactTokens(_ count: Int) -> String {
+        if count >= 1_000_000 {
+            return String(format: "%.1fm", Double(count) / 1_000_000.0)
+        }
+        if count >= 1_000 {
+            return String(format: "%.1fk", Double(count) / 1_000.0)
+        }
+        return "\(count)"
+    }
+
+    static func tokenPairString(
+        input: Int?,
+        output: Int?,
+        cached: Int?,
+        cacheCreation: Int? = nil,
+        cacheRead: Int? = nil
+    ) -> String {
+        guard input != nil || output != nil else {
+            return "—"
+        }
+        let inStr = input.map(compactTokens) ?? "—"
+        let outStr = output.map(compactTokens) ?? "—"
+        let effectiveCache = (cached ?? 0) + (cacheRead ?? 0) + (cacheCreation ?? 0)
+        if effectiveCache > 0 {
+            return "\(inStr)→\(outStr) · \(compactTokens(effectiveCache))c"
+        }
+        return "\(inStr)→\(outStr)"
+    }
+
+    static func ttftString(_ ttftMs: Double?, isStreaming: Bool) -> String {
+        guard isStreaming, let ttftMs else {
+            return "—"
+        }
+        if ttftMs >= 1_000 {
+            return String(format: "%.2fs", ttftMs / 1_000.0)
+        }
+        return "\(Int(ttftMs.rounded()))ms"
+    }
+
+    static func speedString(_ tokensPerSecond: Double?) -> String {
+        guard let tokensPerSecond, tokensPerSecond > 0 else {
+            return "—"
+        }
+        if tokensPerSecond >= 100 {
+            return String(format: "%.0f tok/s", tokensPerSecond)
+        }
+        return String(format: "%.1f tok/s", tokensPerSecond)
+    }
+
+    static func elapsedSecondsString(since startedAt: Date, now: Date) -> String {
+        let seconds = max(0, now.timeIntervalSince(startedAt))
+        if seconds < 10 {
+            return String(format: "%.1fs", seconds)
+        }
+        return "\(Int(seconds.rounded()))s"
+    }
+
+    static func resetCountdownString(for window: ChatGPTQuotaWindow?, now: Date) -> String? {
+        guard let window else { return nil }
+        let remainingSeconds: TimeInterval?
+        if let resetAt = window.resetAt {
+            remainingSeconds = resetAt.timeIntervalSince(now)
+        } else if let after = window.resetAfterSeconds {
+            remainingSeconds = after
+        } else {
+            remainingSeconds = nil
+        }
+
+        guard let remainingSeconds else { return nil }
+        if remainingSeconds <= 30 {
+            return "Soon"
+        }
+
+        let totalMinutes = Int(ceil(remainingSeconds / 60.0))
+        let days = totalMinutes / (24 * 60)
+        let hours = (totalMinutes % (24 * 60)) / 60
+        let minutes = totalMinutes % 60
+
+        if days > 0 {
+            return hours > 0 ? "\(days)d \(hours)h" : "\(days)d"
+        }
+        if hours > 0 {
+            return minutes > 0 ? "\(hours)h \(minutes)m" : "\(hours)h"
+        }
+        return "\(max(1, minutes))m"
+    }
+
+    static func upstreamShortLabel(_ upstream: UpstreamType) -> String {
+        switch upstream {
+        case .chatGPT:
+            return "ChatGPT"
+        case .openAI:
+            return "OpenAI"
+        case .bailian:
+            return "Bailian"
+        }
+    }
+}
