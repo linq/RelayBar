@@ -26,11 +26,34 @@ struct AppLaunchOptions: Sendable {
     var appearanceOverride: AppearanceOverride?
     var openPanelOnLaunch: Bool
     var openWindowOnLaunch: Bool
+    var initialWindowTab: MainWindowTab
     var useDemoData: Bool
     var demoFiveHourQuota: Double?
     var demoGatewayState: DemoGatewayState
     var exportIconSheetPath: String?
     var exportSnapshotsDirectory: String?
+
+    init(
+        appearanceOverride: AppearanceOverride? = nil,
+        openPanelOnLaunch: Bool = false,
+        openWindowOnLaunch: Bool = false,
+        initialWindowTab: MainWindowTab = .overview,
+        useDemoData: Bool = false,
+        demoFiveHourQuota: Double? = nil,
+        demoGatewayState: DemoGatewayState = .active,
+        exportIconSheetPath: String? = nil,
+        exportSnapshotsDirectory: String? = nil
+    ) {
+        self.appearanceOverride = appearanceOverride
+        self.openPanelOnLaunch = openPanelOnLaunch
+        self.openWindowOnLaunch = openWindowOnLaunch
+        self.initialWindowTab = initialWindowTab
+        self.useDemoData = useDemoData
+        self.demoFiveHourQuota = demoFiveHourQuota
+        self.demoGatewayState = demoGatewayState
+        self.exportIconSheetPath = exportIconSheetPath
+        self.exportSnapshotsDirectory = exportSnapshotsDirectory
+    }
 
     static func parse(
         arguments: [String] = CommandLine.arguments,
@@ -43,6 +66,8 @@ struct AppLaunchOptions: Sendable {
 
         var openPanel = environment["RELAYBAR_OPEN_PANEL"] == "1"
         var openWindow = environment["RELAYBAR_OPEN_WINDOW"] == "1"
+        var initialWindowTab = environment["RELAYBAR_WINDOW_TAB"]
+            .flatMap { MainWindowTab(rawValue: $0.lowercased()) } ?? .overview
         var useDemoData = environment["RELAYBAR_DEMO_DATA"] == "1"
         var demoQuota = environment["RELAYBAR_DEMO_QUOTA"].flatMap(Double.init)
         var demoState = environment["RELAYBAR_DEMO_STATE"]
@@ -63,6 +88,13 @@ struct AppLaunchOptions: Sendable {
                 openPanel = true
             case "--open-window":
                 openWindow = true
+            case "--window-tab":
+                if index + 1 < arguments.count,
+                   let parsed = MainWindowTab(rawValue: arguments[index + 1].lowercased())
+                {
+                    initialWindowTab = parsed
+                    index += 1
+                }
             case "--demo-data":
                 useDemoData = true
             case "--demo-quota":
@@ -96,6 +128,7 @@ struct AppLaunchOptions: Sendable {
             appearanceOverride: appearance,
             openPanelOnLaunch: openPanel,
             openWindowOnLaunch: openWindow,
+            initialWindowTab: initialWindowTab,
             useDemoData: useDemoData,
             demoFiveHourQuota: demoQuota,
             demoGatewayState: demoState,
@@ -328,6 +361,541 @@ enum DemoSnapshotFactory {
             accountHealth: [],
             activeChatGPTAccountID: primaryAccount.accountID,
             chatGPTQuotas: [primaryAccount, backupAccount]
+        )
+    }
+
+    static func makeDemoHistoryRecords(now: Date = Date()) -> [RequestMetricRecord] {
+        let baseToday = makeSnapshot(fiveHourRemaining: 82, state: .active, now: now).recentRequests
+        let oneDay: TimeInterval = 86_400
+
+        let extra: [RequestMetricRecord] = [
+            RequestMetricRecord(
+                id: "req-ws-07",
+                createdAt: now.addingTimeInterval(-2_180),
+                protocolKind: .openAIResponses,
+                transport: .websocket,
+                isStreaming: true,
+                route: "/v1/responses",
+                upstreamType: .chatGPT,
+                accountID: "acct-pro-main",
+                requestedModel: "gpt-5.3-codex",
+                mappedModel: "gpt-5.3-codex",
+                statusCode: 200,
+                inputTokens: 9_640,
+                outputTokens: 1_280,
+                cachedTokens: 6_400,
+                ttftMs: 285,
+                durationMs: 16_420,
+                tokensPerSecond: 79.3,
+                tokensPerSecondBasis: .generationWindow,
+                errorSummary: nil
+            ),
+            RequestMetricRecord(
+                id: "req-7d-08",
+                createdAt: now.addingTimeInterval(-2 * oneDay - 3_600),
+                protocolKind: .anthropicMessages,
+                transport: .http,
+                isStreaming: true,
+                route: "/bailian/anthropic/v1/messages",
+                upstreamType: .bailian,
+                accountID: "bailian-cn",
+                requestedModel: "claude-sonnet-4-5",
+                mappedModel: "qwen3-coder-plus",
+                statusCode: 200,
+                inputTokens: 18_500,
+                outputTokens: 1_620,
+                cachedTokens: 11_200,
+                cacheCreationTokens: 1_400,
+                cacheReadTokens: 9_800,
+                ttftMs: 580,
+                durationMs: 25_400,
+                tokensPerSecond: 65.3,
+                tokensPerSecondBasis: .generationWindow,
+                errorSummary: nil
+            ),
+            RequestMetricRecord(
+                id: "req-7d-09",
+                createdAt: now.addingTimeInterval(-3 * oneDay - 1_200),
+                protocolKind: .openAIResponses,
+                transport: .websocket,
+                isStreaming: true,
+                route: "/chatgpt/v1/responses",
+                upstreamType: .chatGPT,
+                accountID: "acct-plus-backup",
+                requestedModel: "gpt-5.3-codex",
+                mappedModel: "gpt-5.3-codex",
+                statusCode: 200,
+                inputTokens: 6_200,
+                outputTokens: 840,
+                cachedTokens: 3_100,
+                ttftMs: 360,
+                durationMs: 11_550,
+                tokensPerSecond: 75.1,
+                tokensPerSecondBasis: .generationWindow,
+                errorSummary: nil
+            ),
+            RequestMetricRecord(
+                id: "req-7d-10",
+                createdAt: now.addingTimeInterval(-4 * oneDay - 600),
+                protocolKind: .openAIChatCompletions,
+                transport: .http,
+                isStreaming: true,
+                route: "/openai/v1/chat/completions",
+                upstreamType: .openAI,
+                accountID: "openai-main",
+                requestedModel: "gpt-4.1",
+                mappedModel: "gpt-4.1",
+                statusCode: 502,
+                inputTokens: nil,
+                outputTokens: nil,
+                cachedTokens: nil,
+                ttftMs: nil,
+                durationMs: 412,
+                tokensPerSecond: nil,
+                tokensPerSecondBasis: nil,
+                errorSummary: "Upstream 502 Bad Gateway from relay endpoint (redacted)"
+            ),
+            RequestMetricRecord(
+                id: "req-30d-11",
+                createdAt: now.addingTimeInterval(-12 * oneDay - 2_400),
+                protocolKind: .anthropicMessages,
+                transport: .http,
+                isStreaming: true,
+                route: "/bailian/anthropic/v1/messages",
+                upstreamType: .bailian,
+                accountID: "bailian-cn",
+                requestedModel: "qwen3-coder-plus",
+                mappedModel: "qwen3-coder-plus",
+                statusCode: 200,
+                inputTokens: 24_800,
+                outputTokens: 2_310,
+                cachedTokens: 16_400,
+                cacheCreationTokens: 2_000,
+                cacheReadTokens: 14_400,
+                ttftMs: 510,
+                durationMs: 36_800,
+                tokensPerSecond: 63.7,
+                tokensPerSecondBasis: .generationWindow,
+                errorSummary: nil
+            ),
+            RequestMetricRecord(
+                id: "req-30d-12",
+                createdAt: now.addingTimeInterval(-19 * oneDay - 900),
+                protocolKind: .openAIChatCompletions,
+                transport: .http,
+                isStreaming: false,
+                route: "/v1/chat/completions",
+                upstreamType: .openAI,
+                accountID: "openai-main",
+                requestedModel: "gpt-4.1",
+                mappedModel: "gpt-4.1",
+                statusCode: 200,
+                inputTokens: 4_100,
+                outputTokens: 590,
+                cachedTokens: 1_200,
+                ttftMs: nil,
+                durationMs: 8_420,
+                tokensPerSecond: 70.1,
+                tokensPerSecondBasis: .nonStreamingTotalDuration,
+                errorSummary: nil
+            ),
+        ]
+
+        return (baseToday + extra).sorted { $0.createdAt > $1.createdAt }
+    }
+
+    static func makeDemoOverviewSummary(
+        range: MetricsTimeRange,
+        now: Date = Date()
+    ) -> OverviewMetricsSummary {
+        switch range {
+        case .today:
+            return OverviewMetricsSummary(
+                timeRange: .today,
+                generatedAt: now,
+                totals: TodayMetricsSummary(
+                    requestCount: 28,
+                    successCount: 27,
+                    errorCount: 1,
+                    inputTokens: 148_200,
+                    outputTokens: 21_450,
+                    cachedTokens: 64_900,
+                    averageTTFTMs: 448,
+                    averageTokensPerSecond: 67.4
+                ),
+                byUpstream: [
+                    UpstreamMetricsBreakdown(
+                        upstreamType: .chatGPT,
+                        requestCount: 14,
+                        successCount: 14,
+                        errorCount: 0,
+                        inputTokens: 78_400,
+                        outputTokens: 11_200,
+                        cachedTokens: 38_100,
+                        averageTTFTMs: 365,
+                        averageTokensPerSecond: 74.2
+                    ),
+                    UpstreamMetricsBreakdown(
+                        upstreamType: .bailian,
+                        requestCount: 9,
+                        successCount: 8,
+                        errorCount: 1,
+                        inputTokens: 52_600,
+                        outputTokens: 7_450,
+                        cachedTokens: 24_200,
+                        averageTTFTMs: 590,
+                        averageTokensPerSecond: 62.1
+                    ),
+                    UpstreamMetricsBreakdown(
+                        upstreamType: .openAI,
+                        requestCount: 5,
+                        successCount: 5,
+                        errorCount: 0,
+                        inputTokens: 17_200,
+                        outputTokens: 2_800,
+                        cachedTokens: 2_600,
+                        averageTTFTMs: 342,
+                        averageTokensPerSecond: 68.5
+                    ),
+                ],
+                byModel: [
+                    ModelMetricsBreakdown(
+                        modelName: "gpt-5.3-codex",
+                        upstreamType: .chatGPT,
+                        requestCount: 14,
+                        successCount: 14,
+                        errorCount: 0,
+                        inputTokens: 78_400,
+                        outputTokens: 11_200,
+                        cachedTokens: 38_100,
+                        averageTTFTMs: 365,
+                        averageTokensPerSecond: 74.2
+                    ),
+                    ModelMetricsBreakdown(
+                        modelName: "claude-sonnet-4-5",
+                        upstreamType: .bailian,
+                        requestCount: 6,
+                        successCount: 6,
+                        errorCount: 0,
+                        inputTokens: 41_200,
+                        outputTokens: 5_820,
+                        cachedTokens: 20_900,
+                        averageTTFTMs: 604,
+                        averageTokensPerSecond: 63.4
+                    ),
+                    ModelMetricsBreakdown(
+                        modelName: "gpt-4.1",
+                        upstreamType: .openAI,
+                        requestCount: 4,
+                        successCount: 4,
+                        errorCount: 0,
+                        inputTokens: 14_800,
+                        outputTokens: 2_410,
+                        cachedTokens: 2_600,
+                        averageTTFTMs: 315,
+                        averageTokensPerSecond: 71.8
+                    ),
+                    ModelMetricsBreakdown(
+                        modelName: "qwen3-coder-plus",
+                        upstreamType: .bailian,
+                        requestCount: 3,
+                        successCount: 2,
+                        errorCount: 1,
+                        inputTokens: 11_400,
+                        outputTokens: 1_630,
+                        cachedTokens: 3_300,
+                        averageTTFTMs: 560,
+                        averageTokensPerSecond: 59.5
+                    ),
+                    ModelMetricsBreakdown(
+                        modelName: "o4-mini",
+                        upstreamType: .openAI,
+                        requestCount: 1,
+                        successCount: 1,
+                        errorCount: 0,
+                        inputTokens: 2_400,
+                        outputTokens: 390,
+                        cachedTokens: 0,
+                        averageTTFTMs: 540,
+                        averageTokensPerSecond: 58.2
+                    ),
+                ]
+            )
+
+        case .last7Days:
+            return OverviewMetricsSummary(
+                timeRange: .last7Days,
+                generatedAt: now,
+                totals: TodayMetricsSummary(
+                    requestCount: 184,
+                    successCount: 179,
+                    errorCount: 5,
+                    inputTokens: 1_042_800,
+                    outputTokens: 146_900,
+                    cachedTokens: 482_400,
+                    averageTTFTMs: 422,
+                    averageTokensPerSecond: 69.8
+                ),
+                byUpstream: [
+                    UpstreamMetricsBreakdown(
+                        upstreamType: .chatGPT,
+                        requestCount: 96,
+                        successCount: 94,
+                        errorCount: 2,
+                        inputTokens: 548_200,
+                        outputTokens: 78_600,
+                        cachedTokens: 274_000,
+                        averageTTFTMs: 358,
+                        averageTokensPerSecond: 75.4
+                    ),
+                    UpstreamMetricsBreakdown(
+                        upstreamType: .bailian,
+                        requestCount: 62,
+                        successCount: 60,
+                        errorCount: 2,
+                        inputTokens: 382_400,
+                        outputTokens: 51_100,
+                        cachedTokens: 186_200,
+                        averageTTFTMs: 545,
+                        averageTokensPerSecond: 63.8
+                    ),
+                    UpstreamMetricsBreakdown(
+                        upstreamType: .openAI,
+                        requestCount: 26,
+                        successCount: 25,
+                        errorCount: 1,
+                        inputTokens: 112_200,
+                        outputTokens: 17_200,
+                        cachedTokens: 22_200,
+                        averageTTFTMs: 336,
+                        averageTokensPerSecond: 69.2
+                    ),
+                ],
+                byModel: [
+                    ModelMetricsBreakdown(
+                        modelName: "gpt-5.3-codex",
+                        upstreamType: .chatGPT,
+                        requestCount: 96,
+                        successCount: 94,
+                        errorCount: 2,
+                        inputTokens: 548_200,
+                        outputTokens: 78_600,
+                        cachedTokens: 274_000,
+                        averageTTFTMs: 358,
+                        averageTokensPerSecond: 75.4
+                    ),
+                    ModelMetricsBreakdown(
+                        modelName: "claude-sonnet-4-5",
+                        upstreamType: .bailian,
+                        requestCount: 44,
+                        successCount: 43,
+                        errorCount: 1,
+                        inputTokens: 289_600,
+                        outputTokens: 38_400,
+                        cachedTokens: 146_000,
+                        averageTTFTMs: 562,
+                        averageTokensPerSecond: 64.9
+                    ),
+                    ModelMetricsBreakdown(
+                        modelName: "gpt-4.1",
+                        upstreamType: .openAI,
+                        requestCount: 19,
+                        successCount: 18,
+                        errorCount: 1,
+                        inputTokens: 86_400,
+                        outputTokens: 13_400,
+                        cachedTokens: 19_600,
+                        averageTTFTMs: 320,
+                        averageTokensPerSecond: 71.1
+                    ),
+                    ModelMetricsBreakdown(
+                        modelName: "qwen3-coder-plus",
+                        upstreamType: .bailian,
+                        requestCount: 18,
+                        successCount: 17,
+                        errorCount: 1,
+                        inputTokens: 92_800,
+                        outputTokens: 12_700,
+                        cachedTokens: 40_200,
+                        averageTTFTMs: 512,
+                        averageTokensPerSecond: 61.5
+                    ),
+                    ModelMetricsBreakdown(
+                        modelName: "o4-mini",
+                        upstreamType: .openAI,
+                        requestCount: 7,
+                        successCount: 7,
+                        errorCount: 0,
+                        inputTokens: 25_800,
+                        outputTokens: 3_800,
+                        cachedTokens: 2_600,
+                        averageTTFTMs: 490,
+                        averageTokensPerSecond: 60.4
+                    ),
+                ]
+            )
+
+        case .last30Days:
+            return OverviewMetricsSummary(
+                timeRange: .last30Days,
+                generatedAt: now,
+                totals: TodayMetricsSummary(
+                    requestCount: 742,
+                    successCount: 726,
+                    errorCount: 16,
+                    inputTokens: 4_385_000,
+                    outputTokens: 612_400,
+                    cachedTokens: 2_018_600,
+                    averageTTFTMs: 434,
+                    averageTokensPerSecond: 68.9
+                ),
+                byUpstream: [
+                    UpstreamMetricsBreakdown(
+                        upstreamType: .chatGPT,
+                        requestCount: 388,
+                        successCount: 381,
+                        errorCount: 7,
+                        inputTokens: 2_310_000,
+                        outputTokens: 329_000,
+                        cachedTokens: 1_140_000,
+                        averageTTFTMs: 368,
+                        averageTokensPerSecond: 74.6
+                    ),
+                    UpstreamMetricsBreakdown(
+                        upstreamType: .bailian,
+                        requestCount: 248,
+                        successCount: 242,
+                        errorCount: 6,
+                        inputTokens: 1_620_000,
+                        outputTokens: 215_400,
+                        cachedTokens: 785_600,
+                        averageTTFTMs: 556,
+                        averageTokensPerSecond: 62.9
+                    ),
+                    UpstreamMetricsBreakdown(
+                        upstreamType: .openAI,
+                        requestCount: 106,
+                        successCount: 103,
+                        errorCount: 3,
+                        inputTokens: 455_000,
+                        outputTokens: 68_000,
+                        cachedTokens: 93_000,
+                        averageTTFTMs: 344,
+                        averageTokensPerSecond: 69.8
+                    ),
+                ],
+                byModel: [
+                    ModelMetricsBreakdown(
+                        modelName: "gpt-5.3-codex",
+                        upstreamType: .chatGPT,
+                        requestCount: 388,
+                        successCount: 381,
+                        errorCount: 7,
+                        inputTokens: 2_310_000,
+                        outputTokens: 329_000,
+                        cachedTokens: 1_140_000,
+                        averageTTFTMs: 368,
+                        averageTokensPerSecond: 74.6
+                    ),
+                    ModelMetricsBreakdown(
+                        modelName: "claude-sonnet-4-5",
+                        upstreamType: .bailian,
+                        requestCount: 172,
+                        successCount: 168,
+                        errorCount: 4,
+                        inputTokens: 1_180_000,
+                        outputTokens: 156_200,
+                        cachedTokens: 598_000,
+                        averageTTFTMs: 571,
+                        averageTokensPerSecond: 63.8
+                    ),
+                    ModelMetricsBreakdown(
+                        modelName: "gpt-4.1",
+                        upstreamType: .openAI,
+                        requestCount: 78,
+                        successCount: 76,
+                        errorCount: 2,
+                        inputTokens: 356_000,
+                        outputTokens: 54_200,
+                        cachedTokens: 81_200,
+                        averageTTFTMs: 328,
+                        averageTokensPerSecond: 71.4
+                    ),
+                    ModelMetricsBreakdown(
+                        modelName: "qwen3-coder-plus",
+                        upstreamType: .bailian,
+                        requestCount: 76,
+                        successCount: 74,
+                        errorCount: 2,
+                        inputTokens: 440_000,
+                        outputTokens: 59_200,
+                        cachedTokens: 187_600,
+                        averageTTFTMs: 522,
+                        averageTokensPerSecond: 61.1
+                    ),
+                    ModelMetricsBreakdown(
+                        modelName: "o4-mini",
+                        upstreamType: .openAI,
+                        requestCount: 28,
+                        successCount: 27,
+                        errorCount: 1,
+                        inputTokens: 99_000,
+                        outputTokens: 13_800,
+                        cachedTokens: 11_800,
+                        averageTTFTMs: 484,
+                        averageTokensPerSecond: 61.9
+                    ),
+                ]
+            )
+        }
+    }
+
+    static func filterDemoHistory(
+        filter: RequestLogFilter,
+        now: Date = Date(),
+        calendar: Calendar = .current
+    ) -> RequestHistoryQueryResult {
+        let all = makeDemoHistoryRecords(now: now)
+        let availableModels = Array(
+            Set(all.compactMap { ($0.requestedModel?.isEmpty == false ? $0.requestedModel : $0.mappedModel) })
+        ).sorted()
+
+        let interval = filter.timeRange.dateInterval(now: now, calendar: calendar)
+        let query = filter.modelQuery?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+        let filtered = all.filter { record in
+            if let upstream = filter.upstreamType, record.upstreamType != upstream {
+                return false
+            }
+            switch filter.status {
+            case .all:
+                break
+            case .success:
+                if !record.isSuccess { return false }
+            case .error:
+                if record.isSuccess { return false }
+            }
+            if let interval {
+                if record.createdAt < interval.start || record.createdAt >= interval.end {
+                    return false
+                }
+            }
+            if let query, !query.isEmpty {
+                let reqMatch = record.requestedModel?.lowercased().contains(query) ?? false
+                let mapMatch = record.mappedModel?.lowercased().contains(query) ?? false
+                if !reqMatch && !mapMatch {
+                    return false
+                }
+            }
+            return true
+        }
+
+        let start = min(max(0, filter.offset), filtered.count)
+        let end = min(start + max(0, filter.limit), filtered.count)
+        return RequestHistoryQueryResult(
+            records: Array(filtered[start..<end]),
+            totalCount: filtered.count,
+            availableModels: availableModels
         )
     }
 }

@@ -163,6 +163,28 @@ final class RelayObservabilityHub: @unchecked Sendable {
         return try store.fetchRecent(limit: limit)
     }
 
+    func overviewMetrics(range: MetricsTimeRange) throws -> OverviewMetricsSummary {
+        pruneExpiredIfDue()
+        let now = clock.now
+        guard let store = state.withLock({ $0.store }) else {
+            return .empty(for: range, generatedAt: now)
+        }
+        return try store.overviewMetrics(range: range, now: now, calendar: calendar)
+    }
+
+    func queryRequestHistory(filter: RequestLogFilter) throws -> RequestHistoryQueryResult {
+        pruneExpiredIfDue()
+        let now = clock.now
+        guard let store = state.withLock({ $0.store }) else {
+            return .empty
+        }
+        return try store.queryHistory(filter: filter, now: now, calendar: calendar)
+    }
+
+    var hasAttachedStore: Bool {
+        state.withLock { $0.store != nil }
+    }
+
     func statusSnapshot(recentLimit: Int = 20) -> RelayStatusSnapshot {
         pruneExpiredIfDue()
         let meta = state.withLock { state in

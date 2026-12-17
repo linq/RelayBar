@@ -87,9 +87,10 @@ final class RelayBarAppDelegate: NSObject, NSApplicationDelegate {
         }
 
         if options.openWindowOnLaunch {
+            let initialTab = options.initialWindowTab
             Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .milliseconds(350))
-                self?.mainWindowController.showWindow(selecting: .overview)
+                self?.mainWindowController.showWindow(selecting: initialTab)
                 try? await Task.sleep(for: .milliseconds(250))
                 if let winID = self?.mainWindowController.windowNumberForCapture {
                     print("RELAYBAR_WINDOW_ID=\(winID)")

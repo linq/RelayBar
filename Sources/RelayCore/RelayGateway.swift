@@ -112,6 +112,32 @@ public actor RelayGateway {
         try observabilityHub.queryRequestHistory(limit: limit)
     }
 
+    public func overviewMetrics(range: MetricsTimeRange) throws -> OverviewMetricsSummary {
+        if observabilityHub.hasAttachedStore {
+            return try observabilityHub.overviewMetrics(range: range)
+        }
+        let dbURL = configBox.current.dataDirectory.appendingPathComponent("metrics.sqlite")
+        guard FileManager.default.fileExists(atPath: dbURL.path) else {
+            return .empty(for: range, generatedAt: clock.now)
+        }
+        let store = try SQLiteMetricsStore(databaseURL: dbURL)
+        defer { store.close() }
+        return try store.overviewMetrics(range: range, now: clock.now, calendar: calendar)
+    }
+
+    public func queryRequestHistory(filter: RequestLogFilter) throws -> RequestHistoryQueryResult {
+        if observabilityHub.hasAttachedStore {
+            return try observabilityHub.queryRequestHistory(filter: filter)
+        }
+        let dbURL = configBox.current.dataDirectory.appendingPathComponent("metrics.sqlite")
+        guard FileManager.default.fileExists(atPath: dbURL.path) else {
+            return .empty
+        }
+        let store = try SQLiteMetricsStore(databaseURL: dbURL)
+        defer { store.close() }
+        return try store.queryHistory(filter: filter, now: clock.now, calendar: calendar)
+    }
+
     public func clearHistory() throws {
         try observabilityHub.clearHistory()
     }

@@ -162,6 +162,22 @@ struct LunarPalette: Sendable {
         isDark ? Color.black.opacity(0.22) : Color.black.opacity(0.24)
     }
 
+    var errorRowFill: Color {
+        danger.opacity(isDark ? 0.13 : 0.08)
+    }
+
+    var errorRowBorder: Color {
+        danger.opacity(0.28)
+    }
+
+    var selectedRowFill: Color {
+        isDark ? LunarColors.lunarYellow.opacity(0.14) : LunarColors.mauve.opacity(0.08)
+    }
+
+    var selectedRowBorder: Color {
+        isDark ? LunarColors.lunarYellow.opacity(0.42) : LunarColors.mauve.opacity(0.26)
+    }
+
     var shadowTint: Color {
         Color.black.opacity(isDark ? 0.22 : 0.08)
     }
@@ -255,6 +271,18 @@ enum LunarTypography {
 
     static func eyebrow() -> Font {
         .system(size: 10.5, weight: .bold, design: .rounded)
+    }
+
+    static func heroTitle() -> Font {
+        .system(size: 21, weight: .heavy, design: .rounded)
+    }
+
+    static func heroReadout() -> Font {
+        .system(size: 30, weight: .heavy, design: .rounded).monospacedDigit()
+    }
+
+    static func sectionTitle() -> Font {
+        .system(size: 14.5, weight: .bold, design: .rounded)
     }
 
     static func panelTitle() -> Font {
@@ -358,6 +386,107 @@ struct LunarSectionFrame<Content: View>: View {
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
                     .strokeBorder(palette.hairline, lineWidth: 1)
             )
+    }
+}
+
+struct LunarCapsuleMeter: View {
+    @Environment(\.colorScheme) private var colorScheme
+    let fraction: Double?
+    let leadingSystemImage: String
+    let valueText: String
+    var onHero: Bool = true
+    var height: CGFloat = 24
+    var fillColors: [Color]? = nil
+
+    var body: some View {
+        let palette = LunarPalette(colorScheme: colorScheme)
+        let clamped = fraction.map { min(1.0, max(0.0, $0)) } ?? 0.0
+        let resolvedColors = fillColors ?? [LunarColors.lunarYellow, LunarColors.sunYellow]
+
+        GeometryReader { proxy in
+            let width = proxy.size.width
+            let minFillWidth: CGFloat = height + 4
+            let activeWidth = fraction != nil && clamped > 0
+                ? max(minFillWidth, width * clamped)
+                : 0
+
+            ZStack(alignment: .leading) {
+                Capsule(style: .circular)
+                    .fill(onHero ? palette.heroMeterTrack : palette.meterTrack)
+
+                // Subtle studio tick marks
+                HStack(spacing: 0) {
+                    ForEach(0..<9, id: \.self) { _ in
+                        Spacer()
+                        Rectangle()
+                            .fill(onHero ? Color.white.opacity(0.13) : palette.textPrimary.opacity(0.07))
+                            .frame(width: 1, height: height * 0.34)
+                    }
+                    Spacer()
+                }
+                .padding(.horizontal, 14)
+
+                if activeWidth > 0 {
+                    Capsule(style: .circular)
+                        .fill(
+                            LinearGradient(
+                                colors: resolvedColors,
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            )
+                        )
+                        .frame(width: activeWidth)
+                        .animation(.easeOut(duration: 0.16), value: clamped)
+                }
+
+                HStack {
+                    Image(systemName: leadingSystemImage)
+                        .font(.system(size: 10.5, weight: .bold))
+                        .foregroundStyle(activeWidth > 0 ? palette.inkOnGold : Color.white.opacity(0.68))
+                        .padding(.leading, 8)
+
+                    Spacer()
+
+                    Text(valueText)
+                        .font(LunarTypography.metricDigit(size: 10.5, weight: .heavy))
+                        .foregroundStyle(palette.inkOnGold)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(
+                            Capsule(style: .circular)
+                                .fill(Color.white.opacity(0.94))
+                        )
+                        .padding(.trailing, 3)
+                }
+            }
+        }
+        .frame(height: height)
+    }
+}
+
+struct LunarTrianglePointer: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        let midX = rect.midX
+        let tipY = rect.maxY - 1
+        let topY = rect.minY
+        let halfW = rect.width * 0.42
+        path.move(to: CGPoint(x: midX - halfW, y: topY))
+        path.addLine(to: CGPoint(x: midX + halfW, y: topY))
+        path.addQuadCurve(
+            to: CGPoint(x: midX + 2.5, y: tipY - 1.5),
+            control: CGPoint(x: midX + halfW * 0.45, y: topY + rect.height * 0.52)
+        )
+        path.addQuadCurve(
+            to: CGPoint(x: midX - 2.5, y: tipY - 1.5),
+            control: CGPoint(x: midX, y: tipY + 1.5)
+        )
+        path.addQuadCurve(
+            to: CGPoint(x: midX - halfW, y: topY),
+            control: CGPoint(x: midX - halfW * 0.45, y: topY + rect.height * 0.52)
+        )
+        path.closeSubpath()
+        return path
     }
 }
 
@@ -606,6 +735,17 @@ enum LunarFormatting {
         return "\(count)"
     }
 
+    static func effectiveCachedTokens(
+        cached: Int?,
+        cacheCreation: Int? = nil,
+        cacheRead: Int? = nil
+    ) -> Int {
+        if let cached {
+            return cached
+        }
+        return (cacheRead ?? 0) + (cacheCreation ?? 0)
+    }
+
     static func tokenPairString(
         input: Int?,
         output: Int?,
@@ -618,12 +758,87 @@ enum LunarFormatting {
         }
         let inStr = input.map(compactTokens) ?? "—"
         let outStr = output.map(compactTokens) ?? "—"
-        let effectiveCache = (cached ?? 0) + (cacheRead ?? 0) + (cacheCreation ?? 0)
+        let effectiveCache = effectiveCachedTokens(
+            cached: cached,
+            cacheCreation: cacheCreation,
+            cacheRead: cacheRead
+        )
         if effectiveCache > 0 {
             return "\(inStr)→\(outStr) · \(compactTokens(effectiveCache))c"
         }
         return "\(inStr)→\(outStr)"
     }
+
+    static func durationString(_ durationMs: Double) -> String {
+        if durationMs >= 10_000 {
+            return String(format: "%.1fs", durationMs / 1_000.0)
+        }
+        if durationMs >= 1_000 {
+            return String(format: "%.2fs", durationMs / 1_000.0)
+        }
+        return "\(Int(durationMs.rounded()))ms"
+    }
+
+    static func averageTTFTString(_ ttftMs: Double?) -> String {
+        guard let ttftMs else { return "—" }
+        if ttftMs >= 1_000 {
+            return String(format: "%.2fs", ttftMs / 1_000.0)
+        }
+        return "\(Int(ttftMs.rounded()))ms"
+    }
+
+    static func protocolDisplayName(_ protocolKind: RelayProtocol) -> String {
+        switch protocolKind {
+        case .openAIChatCompletions:
+            return "OpenAI Chat Completions"
+        case .openAIResponses:
+            return "OpenAI Responses"
+        case .anthropicMessages:
+            return "Anthropic Messages"
+        }
+    }
+
+    static func transportDisplayName(_ transport: RelayTransport, isStreaming: Bool) -> String {
+        switch transport {
+        case .websocket:
+            return "WebSocket"
+        case .http:
+            return isStreaming ? "HTTP SSE" : "HTTP"
+        }
+    }
+
+    static func tpsBasisLabel(_ basis: TokensPerSecondBasis?) -> String? {
+        switch basis {
+        case .generationWindow:
+            return "Gen window"
+        case .totalDurationFallback:
+            return "Total fallback"
+        case .nonStreamingTotalDuration:
+            return "Non-stream"
+        case nil:
+            return nil
+        }
+    }
+
+    static func shortTimeString(_ date: Date) -> String {
+        shortTimeFormatter.string(from: date)
+    }
+
+    static func fullTimestampString(_ date: Date) -> String {
+        fullTimestampFormatter.string(from: date)
+    }
+
+    private static let shortTimeFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm:ss"
+        return formatter
+    }()
+
+    private static let fullTimestampFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        return formatter
+    }()
 
     static func ttftString(_ ttftMs: Double?, isStreaming: Bool) -> String {
         guard isStreaming, let ttftMs else {
