@@ -63,6 +63,7 @@ final class RelayBarAppDelegate: NSObject, NSApplicationDelegate {
             statusBarController?.updateStatusItemAppearance()
         }
 
+        #if DEBUG
         if let iconSheetPath = options.exportIconSheetPath {
             try? StatusBarIconRenderer.exportVerificationSheet(to: URL(fileURLWithPath: iconSheetPath))
             NSApplication.shared.terminate(nil)
@@ -74,9 +75,11 @@ final class RelayBarAppDelegate: NSObject, NSApplicationDelegate {
             NSApplication.shared.terminate(nil)
             return
         }
+        #endif
 
         viewModel.boot()
 
+        #if DEBUG
         if options.openPanelOnLaunch {
             Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .milliseconds(350))
@@ -98,8 +101,10 @@ final class RelayBarAppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
         }
+        #endif
     }
 
+    #if DEBUG
     private func logCaptureGeometry() {
         let primaryHeight = NSScreen.screens.first?.frame.height ?? 900
         if let frame = panelController?.panelFrame {
@@ -113,6 +118,7 @@ final class RelayBarAppDelegate: NSObject, NSApplicationDelegate {
         }
         fflush(stdout)
     }
+    #endif
 
     func applicationWillTerminate(_ notification: Notification) {
         viewModel.shutdownSynchronously()

@@ -692,19 +692,22 @@ final class GatewayWebSocketHandler: ChannelInboundHandler, @unchecked Sendable 
 
     private struct ConnectionState {
         var closed = false
+        var upstreamClosedOrCancelled = false
         var activeTurn: RequestMetricsObserver?
+        var outgoingContinuation: AsyncStream<OutgoingUpstreamFrame>.Continuation?
+        var upstreamReadTask: Task<Void, Never>?
+        var upstreamWriteTask: Task<Void, Never>?
     }
 
     private let accepted: AcceptedWebSocketUpgrade
     private let coordinator: WebSocketUpgradeCoordinator
 
+    // EventLoop-only state (accessed strictly on the channel's EventLoop).
     private var fragmentedOpcode: WebSocketOpcode?
     private var fragmentedBuffer = Data()
-    private let state = OSAllocatedUnfairLock<ConnectionState>(initialState: ConnectionState())
-    private var upstreamReadTask: Task<Void, Never>?
-    private var upstreamWriteTask: Task<Void, Never>?
-    private var outgoingContinuation: AsyncStream<OutgoingUpstreamFrame>.Continuation?
     private var pendingCloseDeadline: Scheduled<Void>?
+
+    private let state = OSAllocatedUnfairLock<ConnectionState>(initialState: ConnectionState())
 
     init(accepted: AcceptedWebSocketUpgrade, coordinator: WebSocketUpgradeCoordinator) {
         self.accepted = accepted
@@ -715,13 +718,12 @@ final class GatewayWebSocketHandler: ChannelInboundHandler, @unchecked Sendable 
         let channel = context.channel
         let upstream = accepted.upstream
 
-        var capturedContinuation: AsyncStream<OutgoingUpstreamFrame>.Continuation!
-        let outgoingStream = AsyncStream<OutgoingUpstreamFrame> { continuation in
-            capturedContinuation = continuation
+        let (outgoingStream, capturedContinuation) = AsyncStream<OutgoingUpstreamFrame>.makeStream()
+        state.withLock { state in
+            state.outgoingContinuation = capturedContinuation
         }
-        self.outgoingContinuation = capturedContinuation
 
-        upstreamWriteTask = Task { [weak self] in
+        let writeTask = Task { [weak self] in
             for await frame in outgoingStream {
                 do {
                     switch frame {
@@ -737,12 +739,30 @@ final class GatewayWebSocketHandler: ChannelInboundHandler, @unchecked Sendable 
                         transportError: error,
                         explicitErrorMessage: nil
                     )
-                    let shouldClose = self.state.withLock { state -> Bool in
-                        if state.closed { return false }
+                    let (shouldCloseChannel, shouldCancelUpstream, continuation, readTask) = self.state.withLock {
+                        state -> (
+                            Bool,
+                            Bool,
+                            AsyncStream<OutgoingUpstreamFrame>.Continuation?,
+                            Task<Void, Never>?
+                        ) in
+                        let closeChannel = !state.closed
                         state.closed = true
-                        return true
+                        let cancelUpstream = !state.upstreamClosedOrCancelled
+                        state.upstreamClosedOrCancelled = true
+                        let cont = state.outgoingContinuation
+                        state.outgoingContinuation = nil
+                        let reader = state.upstreamReadTask
+                        state.upstreamReadTask = nil
+                        state.upstreamWriteTask = nil
+                        return (closeChannel, cancelUpstream, cont, reader)
                     }
-                    if shouldClose {
+                    continuation?.finish()
+                    if shouldCancelUpstream {
+                        upstream.cancel()
+                    }
+                    readTask?.cancel()
+                    if shouldCloseChannel {
                         channel.eventLoop.execute {
                             channel.close(promise: nil)
                         }
@@ -752,7 +772,7 @@ final class GatewayWebSocketHandler: ChannelInboundHandler, @unchecked Sendable 
             }
         }
 
-        upstreamReadTask = Task { [weak self] in
+        let readTask = Task { [weak self] in
             guard let self else { return }
             while !Task.isCancelled {
                 do {
@@ -770,14 +790,26 @@ final class GatewayWebSocketHandler: ChannelInboundHandler, @unchecked Sendable 
                     }
                 } catch {
                     let peerClose = await upstream.awaitPeerCloseEvent()
-                    let alreadyClosed = self.state.withLock { state -> Bool in
-                        if state.closed { return true }
+                    let (alreadyClosed, continuation, writeTask) = self.state.withLock {
+                        state -> (
+                            Bool,
+                            AsyncStream<OutgoingUpstreamFrame>.Continuation?,
+                            Task<Void, Never>?
+                        ) in
+                        if state.closed { return (true, nil, nil) }
                         state.closed = true
-                        return false
+                        state.upstreamClosedOrCancelled = true
+                        let cont = state.outgoingContinuation
+                        state.outgoingContinuation = nil
+                        let writer = state.upstreamWriteTask
+                        state.upstreamWriteTask = nil
+                        state.upstreamReadTask = nil
+                        return (false, cont, writer)
                     }
                     guard !alreadyClosed else { return }
 
-                    self.outgoingContinuation?.finish()
+                    continuation?.finish()
+                    writeTask?.cancel()
 
                     // If a turn was still in flight when upstream dropped/closed mid-turn,
                     // finalize it with 502 error BEFORE closing the client channel.
@@ -806,6 +838,24 @@ final class GatewayWebSocketHandler: ChannelInboundHandler, @unchecked Sendable 
                 }
             }
         }
+
+        let alreadyClosed = state.withLock { state -> Bool in
+            if state.closed {
+                return true
+            }
+            state.upstreamWriteTask = writeTask
+            state.upstreamReadTask = readTask
+            return false
+        }
+        if alreadyClosed {
+            writeTask.cancel()
+            readTask.cancel()
+        }
+    }
+
+    private func yieldOutgoing(_ frame: OutgoingUpstreamFrame) {
+        let continuation = state.withLock { $0.outgoingContinuation }
+        continuation?.yield(frame)
     }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
@@ -825,7 +875,7 @@ final class GatewayWebSocketHandler: ChannelInboundHandler, @unchecked Sendable 
         case .binary:
             let bytes = unmasked.readBytes(length: unmasked.readableBytes) ?? []
             if frame.fin {
-                outgoingContinuation?.yield(.binary(Data(bytes)))
+                yieldOutgoing(.binary(Data(bytes)))
             } else {
                 fragmentedOpcode = .binary
                 fragmentedBuffer = Data(bytes)
@@ -843,7 +893,7 @@ final class GatewayWebSocketHandler: ChannelInboundHandler, @unchecked Sendable 
                 if opcode == .text {
                     handleClientText(String(decoding: payload, as: UTF8.self))
                 } else if opcode == .binary {
-                    outgoingContinuation?.yield(.binary(payload))
+                    yieldOutgoing(.binary(payload))
                 }
             }
 
@@ -859,10 +909,25 @@ final class GatewayWebSocketHandler: ChannelInboundHandler, @unchecked Sendable 
             let reasonBytes = unmasked.readBytes(length: unmasked.readableBytes) ?? []
             let reasonData = reasonBytes.isEmpty ? nil : Data(reasonBytes)
 
-            let shouldSendReply = state.withLock { state -> Bool in
-                if state.closed { return false }
+            let (shouldSendReply, shouldCloseUpstream, continuation, readTask, writeTask) = state.withLock {
+                state -> (
+                    Bool,
+                    Bool,
+                    AsyncStream<OutgoingUpstreamFrame>.Continuation?,
+                    Task<Void, Never>?,
+                    Task<Void, Never>?
+                ) in
+                let sendReply = !state.closed
                 state.closed = true
-                return true
+                let closeUpstream = !state.upstreamClosedOrCancelled
+                state.upstreamClosedOrCancelled = true
+                let cont = state.outgoingContinuation
+                state.outgoingContinuation = nil
+                let reader = state.upstreamReadTask
+                let writer = state.upstreamWriteTask
+                state.upstreamReadTask = nil
+                state.upstreamWriteTask = nil
+                return (sendReply, closeUpstream, cont, reader, writer)
             }
 
             finalizeActiveTurnOnError(
@@ -873,11 +938,13 @@ final class GatewayWebSocketHandler: ChannelInboundHandler, @unchecked Sendable 
 
             pendingCloseDeadline?.cancel()
             pendingCloseDeadline = nil
-            outgoingContinuation?.finish()
-            let urlCloseCode = closeCodeRaw.flatMap { URLSessionWebSocketTask.CloseCode(rawValue: Int($0)) } ?? .normalClosure
-            accepted.upstream.close(code: urlCloseCode, reason: reasonData)
-            upstreamReadTask?.cancel()
-            upstreamWriteTask?.cancel()
+            continuation?.finish()
+            if shouldCloseUpstream {
+                let urlCloseCode = closeCodeRaw.flatMap { URLSessionWebSocketTask.CloseCode(rawValue: Int($0)) } ?? .normalClosure
+                accepted.upstream.close(code: urlCloseCode, reason: reasonData)
+            }
+            readTask?.cancel()
+            writeTask?.cancel()
 
             let channel = context.channel
             if shouldSendReply {
@@ -902,10 +969,23 @@ final class GatewayWebSocketHandler: ChannelInboundHandler, @unchecked Sendable 
     }
 
     func channelInactive(context: ChannelHandlerContext) {
-        let shouldCancelUpstream = state.withLock { state -> Bool in
-            if state.closed { return false }
+        let (shouldCancelUpstream, continuation, readTask, writeTask) = state.withLock {
+            state -> (
+                Bool,
+                AsyncStream<OutgoingUpstreamFrame>.Continuation?,
+                Task<Void, Never>?,
+                Task<Void, Never>?
+            ) in
             state.closed = true
-            return true
+            let cancelUpstream = !state.upstreamClosedOrCancelled
+            state.upstreamClosedOrCancelled = true
+            let cont = state.outgoingContinuation
+            state.outgoingContinuation = nil
+            let reader = state.upstreamReadTask
+            let writer = state.upstreamWriteTask
+            state.upstreamReadTask = nil
+            state.upstreamWriteTask = nil
+            return (cancelUpstream, cont, reader, writer)
         }
         finalizeActiveTurnOnError(
             fallbackStatusCode: nil,
@@ -914,15 +994,12 @@ final class GatewayWebSocketHandler: ChannelInboundHandler, @unchecked Sendable 
         )
         pendingCloseDeadline?.cancel()
         pendingCloseDeadline = nil
-        outgoingContinuation?.finish()
-        outgoingContinuation = nil
+        continuation?.finish()
         if shouldCancelUpstream {
             accepted.upstream.cancel()
         }
-        upstreamReadTask?.cancel()
-        upstreamReadTask = nil
-        upstreamWriteTask?.cancel()
-        upstreamWriteTask = nil
+        readTask?.cancel()
+        writeTask?.cancel()
         context.fireChannelInactive()
     }
 
@@ -967,7 +1044,7 @@ final class GatewayWebSocketHandler: ChannelInboundHandler, @unchecked Sendable 
             )
         }
 
-        outgoingContinuation?.yield(.text(outgoingText))
+        yieldOutgoing(.text(outgoingText))
     }
 
     private func beginTurn(

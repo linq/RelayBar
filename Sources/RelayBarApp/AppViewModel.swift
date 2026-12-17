@@ -47,9 +47,11 @@ struct InlineBannerMessage: Equatable, Sendable {
 @Observable
 final class AppViewModel {
     private let gateway: RelayGateway
+    #if DEBUG
     private let isDemoMode: Bool
     private let demoState: DemoGatewayState
     private let demoQuotaOverride: Double?
+    #endif
 
     private var streamTask: Task<Void, Never>?
     private var panelTickerTask: Task<Void, Never>?
@@ -101,9 +103,11 @@ final class AppViewModel {
     var onStatusChange: (() -> Void)?
 
     init(options: AppLaunchOptions = AppLaunchOptions.parse()) {
+        #if DEBUG
         self.isDemoMode = options.useDemoData
         self.demoState = options.demoGatewayState
         self.demoQuotaOverride = options.demoFiveHourQuota
+        #endif
 
         let dataDirURL: URL = {
             if let path = options.dataDirectoryPath, !path.isEmpty {
@@ -122,6 +126,7 @@ final class AppViewModel {
         self.isLaunchAtLoginSupported = loginState.isSupported
         self.launchAtLoginNote = loginState.statusNote
 
+        #if DEBUG
         if options.useDemoData {
             let now = Date()
             self.persistedConfig = DemoSnapshotFactory.makeDemoPersistedConfig()
@@ -142,23 +147,25 @@ final class AppViewModel {
             )
             self.logQueryResult = demoLogs
             self.selectedLogRecordID = demoLogs.records.first?.id
-        } else {
-            self.persistedConfig = loadedConfig.persistedConfig
-            self.credentials = loadedConfig.credentials
-            self.snapshot = RelayStatusSnapshot(
-                isRunning: false,
-                host: loadedConfig.host,
-                port: nil,
-                version: loadedConfig.version,
-                generatedAt: Date(),
-                inFlightRequests: [],
-                recentRequests: [],
-                todaySummary: .empty,
-                accountHealth: [],
-                activeChatGPTAccountID: nil,
-                chatGPTQuotas: []
-            )
+            return
         }
+        #endif
+
+        self.persistedConfig = loadedConfig.persistedConfig
+        self.credentials = loadedConfig.credentials
+        self.snapshot = RelayStatusSnapshot(
+            isRunning: false,
+            host: loadedConfig.host,
+            port: nil,
+            version: loadedConfig.version,
+            generatedAt: Date(),
+            inFlightRequests: [],
+            recentRequests: [],
+            todaySummary: .empty,
+            accountHealth: [],
+            activeChatGPTAccountID: loadedConfig.selectedChatGPTAccountID,
+            chatGPTQuotas: []
+        )
     }
 
     // MARK: - Derived Read-Only State
@@ -284,14 +291,23 @@ final class AppViewModel {
     // MARK: - Lifecycle
 
     func boot() {
+        #if DEBUG
         guard !isDemoMode else {
             onStatusChange?()
             return
         }
+        #endif
 
         startSubscribingToGateway()
         Task { [weak self] in
-            await self?.startGateway()
+            guard let self else { return }
+            await self.startGateway()
+            if self.isRunning, self.persistedConfig.chatGPTAccounts.contains(where: \.isEnabled) {
+                let gateway = self.gateway
+                Task {
+                    await gateway.refreshChatGPTQuotas()
+                }
+            }
         }
     }
 
@@ -346,10 +362,12 @@ final class AppViewModel {
 
     func refreshOverviewMetrics() {
         let range = selectedOverviewRange
+        #if DEBUG
         if isDemoMode {
             overviewSummary = DemoSnapshotFactory.makeDemoOverviewSummary(range: range, now: panelNow)
             return
         }
+        #endif
 
         overviewQueryTask?.cancel()
         let gateway = self.gateway
@@ -362,11 +380,13 @@ final class AppViewModel {
 
     func refreshRequestLogs() {
         let filter = logFilter
+        #if DEBUG
         if isDemoMode {
             let result = DemoSnapshotFactory.filterDemoHistory(filter: filter, now: panelNow)
             applyLogQueryResult(result)
             return
         }
+        #endif
 
         logsQueryTask?.cancel()
         let gateway = self.gateway
@@ -443,7 +463,9 @@ final class AppViewModel {
         oauthTask?.cancel()
         oauthTask = nil
 
+        #if DEBUG
         guard !isDemoMode else { return }
+        #endif
         let gateway = self.gateway
         let oauthSession = self.activeOAuthSession
         self.activeOAuthSession = nil
@@ -469,7 +491,9 @@ final class AppViewModel {
     }
 
     private func syncConfigFromGateway() {
+        #if DEBUG
         guard !isDemoMode else { return }
+        #endif
         let gateway = self.gateway
         Task { [weak self] in
             let current = await gateway.currentConfig()
@@ -494,6 +518,7 @@ final class AppViewModel {
 
     func startGateway() async {
         guard !isTogglingGateway else { return }
+        #if DEBUG
         if isDemoMode {
             snapshot = DemoSnapshotFactory.makeSnapshot(
                 fiveHourRemaining: demoQuotaOverride,
@@ -504,6 +529,7 @@ final class AppViewModel {
             onStatusChange?()
             return
         }
+        #endif
 
         isTogglingGateway = true
         gatewayErrorMessage = nil
@@ -521,6 +547,7 @@ final class AppViewModel {
 
     func stopGateway() async {
         guard !isTogglingGateway else { return }
+        #if DEBUG
         if isDemoMode {
             snapshot = RelayStatusSnapshot(
                 isRunning: false,
@@ -539,6 +566,7 @@ final class AppViewModel {
             onStatusChange?()
             return
         }
+        #endif
 
         isTogglingGateway = true
         gatewayErrorMessage = nil
@@ -566,6 +594,8 @@ final class AppViewModel {
     }
 
     func selectChatGPTAccount(_ accountID: String) {
+        persistedConfig.selectedChatGPTAccountID = accountID
+        #if DEBUG
         if isDemoMode {
             snapshot = RelayStatusSnapshot(
                 isRunning: snapshot.isRunning,
@@ -583,6 +613,7 @@ final class AppViewModel {
             onStatusChange?()
             return
         }
+        #endif
 
         Task { [weak self] in
             guard let self else { return }
@@ -596,6 +627,7 @@ final class AppViewModel {
         guard !isRefreshingQuota else { return }
         isRefreshingQuota = true
 
+        #if DEBUG
         if isDemoMode {
             Task { [weak self] in
                 try? await Task.sleep(for: .milliseconds(350))
@@ -604,6 +636,7 @@ final class AppViewModel {
             }
             return
         }
+        #endif
 
         let targetAccountID = activeChatGPTQuota?.accountID
         Task { [weak self] in
@@ -666,6 +699,7 @@ final class AppViewModel {
         successMessage: String?,
         target: BannerTarget
     ) async -> Bool {
+        #if DEBUG
         if isDemoMode {
             persistedConfig = nextPersisted
             credentials = nextCredentials
@@ -690,6 +724,7 @@ final class AppViewModel {
             onStatusChange?()
             return true
         }
+        #endif
 
         do {
             let bound = try await gateway.applyConfiguration(
@@ -900,6 +935,7 @@ final class AppViewModel {
     }
 
     func clearCooldown(upstreamType: UpstreamType, accountID: String) {
+        #if DEBUG
         if isDemoMode {
             let updatedHealth = snapshot.accountHealth.map { entry -> AccountHealthSnapshot in
                 guard entry.upstreamType == upstreamType && entry.accountID == accountID else {
@@ -928,6 +964,7 @@ final class AppViewModel {
             showBanner("Cleared cooldown", isError: false, target: .providers)
             return
         }
+        #endif
 
         Task { [weak self] in
             guard let self else { return }
@@ -943,6 +980,7 @@ final class AppViewModel {
         guard !testingAccountKeys.contains(key) else { return }
         testingAccountKeys.insert(key)
 
+        #if DEBUG
         if isDemoMode {
             Task { [weak self] in
                 try? await Task.sleep(for: .milliseconds(300))
@@ -959,6 +997,7 @@ final class AppViewModel {
             }
             return
         }
+        #endif
 
         let gateway = self.gateway
         Task { [weak self] in
@@ -977,6 +1016,7 @@ final class AppViewModel {
     }
 
     func testDraftConnectivity(_ target: ConnectivityTestTarget) async -> UpstreamConnectivityResult {
+        #if DEBUG
         if isDemoMode {
             try? await Task.sleep(for: .milliseconds(250))
             return UpstreamConnectivityResult(
@@ -988,6 +1028,7 @@ final class AppViewModel {
                 detail: "Connected (HTTP 200)"
             )
         }
+        #endif
         return await gateway.testAccountConnectivity(target)
     }
 
@@ -995,10 +1036,12 @@ final class AppViewModel {
 
     func startChatGPTOAuthLogin() {
         guard !isOAuthLoginInProgress else { return }
+        #if DEBUG
         if isDemoMode {
             showBanner("OAuth browser login is ready in live mode", isError: false, target: .providers)
             return
         }
+        #endif
 
         isOAuthLoginInProgress = true
         showBanner("Complete ChatGPT sign-in in your browser…", isError: false, target: .providers)
@@ -1046,10 +1089,12 @@ final class AppViewModel {
     }
 
     func importCodexAccount() {
+        #if DEBUG
         if isDemoMode {
             showBanner("Imported ChatGPT account from ~/.codex/auth.json", isError: false, target: .providers)
             return
         }
+        #endif
 
         let gateway = self.gateway
         Task { [weak self] in
@@ -1214,6 +1259,7 @@ final class AppViewModel {
     }
 
     func clearAllHistory() {
+        #if DEBUG
         if isDemoMode {
             overviewSummary = .empty(for: selectedOverviewRange, generatedAt: panelNow)
             logQueryResult = .empty
@@ -1234,6 +1280,7 @@ final class AppViewModel {
             showBanner("Cleared request history", isError: false, target: .settings)
             return
         }
+        #endif
 
         let gateway = self.gateway
         Task { [weak self] in

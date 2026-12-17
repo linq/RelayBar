@@ -54,7 +54,6 @@ final class GatewayHTTPHandler: ChannelInboundHandler, RemovableChannelHandler, 
         let observer: RequestMetricsObserver?
         let channel: any Channel
         let keepAlive: Bool
-        let knownSecrets: [String]
     }
 
     private struct GatewayErrorMetric {
@@ -453,8 +452,7 @@ final class GatewayHTTPHandler: ChannelInboundHandler, RemovableChannelHandler, 
             requestedModel: inspected.model,
             observer: observer,
             channel: channel,
-            keepAlive: head.isKeepAlive,
-            knownSecrets: configuredSecrets()
+            keepAlive: head.isKeepAlive
         )
 
         dispatchAttempt(candidateIndex: 0, context: context)

@@ -329,7 +329,6 @@ enum UpstreamConnectivityTester {
         )
 
         let start = Date()
-        var effectiveCredential = credential
         var secrets = config.credentials.allSecrets
         if !credential.accessToken.isEmpty {
             secrets.append(credential.accessToken)
@@ -338,79 +337,59 @@ enum UpstreamConnectivityTester {
             secrets.append(refresh)
         }
 
-        do {
-            if let tokenManager {
-                effectiveCredential = try await tokenManager.validCredential(
-                    for: account.id,
-                    sessionConfiguration: sessionConfig
-                )
-            }
-            guard !effectiveCredential.accessToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                return UpstreamConnectivityResult(
-                    upstreamType: .chatGPT,
-                    accountID: account.id,
-                    isReachable: false,
-                    statusCode: nil,
-                    latencyMs: 0,
-                    detail: "Missing OAuth access token"
-                )
-            }
-
-            var (data, httpResponse) = try await fetchChatGPTUsage(
-                url: usageURL,
-                credential: effectiveCredential,
-                sessionConfiguration: sessionConfig
+        if tokenManager == nil,
+           credential.accessToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        {
+            return UpstreamConnectivityResult(
+                upstreamType: .chatGPT,
+                accountID: account.id,
+                isReachable: false,
+                statusCode: nil,
+                latencyMs: 0,
+                detail: "Missing OAuth access token"
             )
+        }
 
-            if httpResponse.statusCode == 401, let tokenManager {
-                effectiveCredential = try await tokenManager.refreshAfterUnauthorized(
-                    for: account.id,
-                    failedAccessToken: effectiveCredential.accessToken,
-                    sessionConfiguration: sessionConfig
-                )
-                secrets.append(effectiveCredential.accessToken)
-                (data, httpResponse) = try await fetchChatGPTUsage(
-                    url: usageURL,
-                    credential: effectiveCredential,
-                    sessionConfiguration: sessionConfig
-                )
+        do {
+            let result = try await ChatGPTUsageClient.fetchUsage(
+                accountID: account.id,
+                usageURL: usageURL,
+                initialCredential: credential,
+                tokenManager: tokenManager,
+                sessionConfiguration: sessionConfig,
+                timeoutInterval: defaultTimeoutSeconds,
+                clock: clock
+            )
+            if !result.effectiveAccessToken.isEmpty {
+                secrets.append(result.effectiveAccessToken)
             }
 
             let latencyMs = max(0, Date().timeIntervalSince(start) * 1000.0)
-            let now = clock.now
-            let rawHeaders = httpResponse.allHeaderFields.map {
-                (String(describing: $0.key), String(describing: $0.value))
-            }
-            let headerUpdate = ChatGPTQuotaParser.parseResponseHeaders(rawHeaders, now: now)
 
-            if (200..<300).contains(httpResponse.statusCode) {
-                let bodyUpdate = ChatGPTQuotaParser.parseUsageJSON(data, now: now)
-                let merged = ChatGPTQuotaUpdate(
-                    primaryWindow: bodyUpdate?.primaryWindow ?? headerUpdate.primaryWindow,
-                    secondaryWindow: bodyUpdate?.secondaryWindow ?? headerUpdate.secondaryWindow,
-                    planType: bodyUpdate?.planType ?? headerUpdate.planType,
-                    email: bodyUpdate?.email ?? headerUpdate.email
-                )
-                if merged.hasAnyWindowData || merged.planType != nil || merged.email != nil {
+            if (200..<300).contains(result.statusCode) {
+                if result.mergedUpdate.hasAnyWindowData
+                    || result.mergedUpdate.planType != nil
+                    || result.mergedUpdate.email != nil
+                {
                     quotaRegistry?.applyUpdate(
                         accountID: account.id,
-                        update: merged,
+                        update: result.mergedUpdate,
                         source: .usageAPI,
-                        refreshedAt: now
+                        refreshedAt: result.fetchedAt
                     )
                 }
 
                 let detail: String
-                if let rem = merged.primaryWindow?.remainingPercent {
-                    detail = "Connected (HTTP \(httpResponse.statusCode) · 5h \(Int(rem.rounded()))%)"
+                if let rem = result.mergedUpdate.primaryWindow?.remainingPercent {
+                    detail = "Connected (HTTP \(result.statusCode) · 5h \(Int(rem.rounded()))%)"
                 } else {
-                    detail = "Connected (HTTP \(httpResponse.statusCode))"
+                    detail = "Connected (HTTP \(result.statusCode))"
                 }
                 let probe = EndpointProbeResult(
                     label: "ChatGPT Usage",
                     url: usageURL,
                     isReachable: true,
-                    statusCode: httpResponse.statusCode,
+                    statusCode: result.statusCode,
                     latencyMs: latencyMs,
                     detail: detail
                 )
@@ -418,7 +397,7 @@ enum UpstreamConnectivityTester {
                     upstreamType: .chatGPT,
                     accountID: account.id,
                     isReachable: true,
-                    statusCode: httpResponse.statusCode,
+                    statusCode: result.statusCode,
                     latencyMs: latencyMs,
                     detail: detail,
                     probes: [probe]
@@ -426,16 +405,16 @@ enum UpstreamConnectivityTester {
             }
 
             let summary = ErrorSummarySanitizer.buildSummary(
-                statusCode: httpResponse.statusCode,
-                errorBody: data,
+                statusCode: result.statusCode,
+                errorBody: result.data,
                 transportError: nil,
                 knownSecrets: secrets
-            ) ?? "HTTP \(httpResponse.statusCode)"
+            ) ?? "HTTP \(result.statusCode)"
             let probe = EndpointProbeResult(
                 label: "ChatGPT Usage",
                 url: usageURL,
                 isReachable: false,
-                statusCode: httpResponse.statusCode,
+                statusCode: result.statusCode,
                 latencyMs: latencyMs,
                 detail: summary
             )
@@ -443,7 +422,7 @@ enum UpstreamConnectivityTester {
                 upstreamType: .chatGPT,
                 accountID: account.id,
                 isReachable: false,
-                statusCode: httpResponse.statusCode,
+                statusCode: result.statusCode,
                 latencyMs: latencyMs,
                 detail: summary,
                 probes: [probe]
@@ -469,31 +448,6 @@ enum UpstreamConnectivityTester {
                 probes: [probe]
             )
         }
-    }
-
-    private static func fetchChatGPTUsage(
-        url: URL,
-        credential: ChatGPTOAuthCredential,
-        sessionConfiguration: URLSessionConfiguration
-    ) async throws -> (Data, HTTPURLResponse) {
-        var request = URLRequest(url: url)
-        request.httpMethod = "GET"
-        request.timeoutInterval = defaultTimeoutSeconds
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        ChatGPTCodexAdapter.applyCodexHeaders(
-            to: &request,
-            accessToken: credential.accessToken,
-            accountID: credential.accountID
-        )
-
-        let session = URLSession(configuration: sessionConfiguration)
-        defer { session.finishTasksAndInvalidate() }
-
-        let (data, response) = try await session.data(for: request)
-        guard let httpResponse = response as? HTTPURLResponse else {
-            throw URLError(.badServerResponse)
-        }
-        return (data, httpResponse)
     }
 
     private static func runProbe(

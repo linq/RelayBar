@@ -577,4 +577,86 @@ struct RelayMetricsAndSQLiteIntegrationTests {
             #expect(persisted.isEmpty)
         }
     }
+
+    @Test("Stopping the gateway preserves persisted recentRequests and todaySummary in statusSnapshot")
+    func statusSnapshotPreservesRecentRequestsAndTodaySummaryAfterStop() async throws {
+        let clock = ManualClock(initialDate: Date(timeIntervalSince1970: 1_760_900_000))
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("relaybar-stopped-snapshot-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let stub = StubHTTPServer { _, writer in
+            clock.advance(by: 0.25)
+            let reply = """
+            {"id":"cmpl-stopped","model":"gpt-4o","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":64,"completion_tokens":32,"prompt_tokens_details":{"cached_tokens":16}}}
+            """
+            try await writer.send(
+                status: .ok,
+                headers: [("Content-Type", "application/json")],
+                body: Data(reply.utf8)
+            )
+        }
+        try await stub.start()
+
+        let directConfig = URLSessionConfiguration.ephemeral
+        directConfig.connectionProxyDictionary = [:]
+        let client = URLSession(configuration: directConfig)
+
+        let gateway = RelayGateway(
+            config: RelayGatewayConfig(
+                host: "127.0.0.1",
+                port: 0,
+                openAIUpstream: OpenAIUpstreamConfig(
+                    accountID: "default",
+                    baseURL: stub.baseURL,
+                    apiKey: "sk-test-stopped"
+                ),
+                dataDirectory: tempDir
+            ),
+            clock: clock,
+            urlSessionConfiguration: directConfig
+        )
+        let address = try await gateway.start()
+
+        do {
+            var req = URLRequest(url: address.baseURL.appendingPathComponent("v1/chat/completions"))
+            req.httpMethod = "POST"
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = Data("{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}".utf8)
+            let (_, resp) = try await client.data(for: req)
+            #expect((resp as? HTTPURLResponse)?.statusCode == 200)
+
+            let runningSnap = await gateway.statusSnapshot(recentLimit: 6)
+            #expect(runningSnap.isRunning == true)
+            #expect(runningSnap.recentRequests.count == 1)
+            #expect(runningSnap.todaySummary.requestCount == 1)
+
+            // Stop gateway and verify statusSnapshot still returns persisted recent requests & today summary.
+            try await gateway.stop()
+
+            let stoppedSnap = await gateway.statusSnapshot(recentLimit: 6)
+            #expect(stoppedSnap.isRunning == false)
+            #expect(stoppedSnap.port == nil)
+            #expect(stoppedSnap.inFlightRequests.isEmpty)
+            #expect(stoppedSnap.recentRequests.count == 1)
+            #expect(stoppedSnap.recentRequests.first?.requestedModel == "gpt-4o")
+            #expect(stoppedSnap.todaySummary.requestCount == 1)
+            #expect(stoppedSnap.todaySummary.successCount == 1)
+            #expect(stoppedSnap.todaySummary.inputTokens == 64)
+            #expect(stoppedSnap.todaySummary.outputTokens == 32)
+            #expect(stoppedSnap.todaySummary.cachedTokens == 16)
+
+            let stoppedHistory = try await gateway.queryRequestHistory(limit: 10)
+            #expect(stoppedHistory.count == 1)
+
+            client.invalidateAndCancel()
+            try await stub.stop()
+        } catch {
+            client.invalidateAndCancel()
+            try? await gateway.stop()
+            try? await stub.stop()
+            throw error
+        }
+    }
 }

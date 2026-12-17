@@ -125,15 +125,10 @@ struct OverviewPageView: View {
         let limitReached = primaryWindow?.limitReached == true
         let isStreaming = viewModel.statusIconState == .active
 
-        let meterFillColors: [Color] = {
-            if limitReached || (remaining5h ?? 100) <= 0.5 {
-                return [palette.danger, LunarColors.coralRed]
-            }
-            if let remaining5h, remaining5h < 20 {
-                return [LunarColors.sunYellow, LunarColors.coralRed]
-            }
-            return [LunarColors.lunarYellow, LunarColors.sunYellow]
-        }()
+        let meterTone = palette.heroMeterTone(
+            remainingPercent: remaining5h,
+            limitReached: limitReached
+        )
 
         let statusText: String = {
             if !viewModel.isRunning {
@@ -146,10 +141,10 @@ struct OverviewPageView: View {
             return "GATEWAY READY"
         }()
 
-        let statusDotColor: Color = {
-            if !viewModel.isRunning { return LunarColors.coralRed }
-            return isStreaming ? LunarColors.lunarYellow : LunarColors.mintGreen
-        }()
+        let statusDotColor = palette.heroStatusDotColor(
+            isRunning: viewModel.isRunning,
+            isStreaming: isStreaming
+        )
 
         let accountTitle = activeQuota?.displayName
             ?? activeQuota?.email
@@ -188,13 +183,13 @@ struct OverviewPageView: View {
                         Text(statusText)
                             .font(LunarTypography.metricDigit(size: 9.5, weight: .bold))
                             .tracking(0.6)
-                            .foregroundStyle(Color.white.opacity(0.92))
+                            .foregroundStyle(palette.heroTextPrimary)
                     }
                     .padding(.horizontal, 9)
                     .padding(.vertical, 4)
                     .background(
                         Capsule(style: .circular)
-                            .fill(Color.white.opacity(0.14))
+                            .fill(palette.heroFrostedFill)
                     )
 
                     Spacer()
@@ -204,7 +199,7 @@ struct OverviewPageView: View {
                     } label: {
                         Image(systemName: "arrow.clockwise")
                             .font(.system(size: 11, weight: .bold))
-                            .foregroundStyle(Color.white.opacity(0.88))
+                            .foregroundStyle(palette.heroIconInk)
                             .rotationEffect(.degrees(viewModel.isRefreshingQuota ? 360 : 0))
                             .animation(
                                 viewModel.isRefreshingQuota
@@ -215,7 +210,7 @@ struct OverviewPageView: View {
                             .frame(width: 26, height: 26)
                             .background(
                                 Circle()
-                                    .fill(Color.white.opacity(0.14))
+                                    .fill(palette.heroFrostedFill)
                             )
                     }
                     .buttonStyle(.plain)
@@ -239,7 +234,7 @@ struct OverviewPageView: View {
                         } label: {
                             Text("\(accountTitle) ▾")
                                 .font(LunarTypography.heroTitle())
-                                .foregroundStyle(Color.white)
+                                .foregroundStyle(palette.inkOnHero)
                                 .lineLimit(1)
                         }
                         .menuStyle(.borderlessButton)
@@ -249,7 +244,7 @@ struct OverviewPageView: View {
                     } else {
                         Text(accountTitle)
                             .font(LunarTypography.heroTitle())
-                            .foregroundStyle(Color.white)
+                            .foregroundStyle(palette.inkOnHero)
                             .lineLimit(1)
                     }
 
@@ -261,18 +256,18 @@ struct OverviewPageView: View {
                         .padding(.vertical, 3.5)
                         .background(
                             Capsule(style: .circular)
-                                .fill(LunarColors.lunarYellow)
+                                .fill(palette.heroGoldPillFill)
                         )
 
                     // Secondary frosted pill
                     Text(sevenDayPillText)
                         .font(LunarTypography.metricDigit(size: 10.5, weight: .semibold))
-                        .foregroundStyle(Color.white.opacity(0.86))
+                        .foregroundStyle(palette.heroTextSecondary)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 3)
                         .background(
                             Capsule(style: .circular)
-                                .fill(Color.white.opacity(0.13))
+                                .fill(palette.heroSecondaryPillFill)
                         )
                 }
 
@@ -283,7 +278,7 @@ struct OverviewPageView: View {
                     valueText: LunarFormatting.percentString(remaining5h),
                     onHero: true,
                     height: 24,
-                    fillColors: meterFillColors
+                    tone: meterTone
                 )
             }
             .padding(.horizontal, 18)
@@ -301,9 +296,7 @@ struct OverviewPageView: View {
             .overlay(
                 RoundedRectangle(cornerRadius: 24, style: .continuous)
                     .strokeBorder(
-                        isStreaming
-                            ? LunarColors.lunarYellow.opacity(0.55)
-                            : Color.white.opacity(0.12),
+                        palette.heroBorder(isActive: isStreaming),
                         lineWidth: 1
                     )
             )
@@ -695,13 +688,6 @@ struct OverviewPageView: View {
     }
 
     private func upstreamAccent(_ upstream: UpstreamType, palette: LunarPalette) -> Color {
-        switch upstream {
-        case .chatGPT:
-            return palette.accentGold
-        case .bailian:
-            return palette.mint
-        case .openAI:
-            return palette.isDark ? Color.white.opacity(0.74) : LunarColors.mauve
-        }
+        palette.upstreamAccent(for: upstream)
     }
 }

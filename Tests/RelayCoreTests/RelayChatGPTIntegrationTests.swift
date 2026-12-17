@@ -1077,6 +1077,296 @@ struct RelayChatGPTIntegrationTests {
             throw error
         }
     }
+
+    @Test("OAuth callback tolerates duplicate query parameters without crashing and HTML-escapes error values")
+    func oauthCallbackHandlesDuplicateQueryParamsAndEscapesHTML() async throws {
+        let clock = ManualClock(initialDate: Date(timeIntervalSince1970: 1_760_600_000))
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("relaybar-chatgpt-oauth-safety-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let directConfig = URLSessionConfiguration.ephemeral
+        directConfig.connectionProxyDictionary = [:]
+        let client = URLSession(configuration: directConfig)
+
+        let oauthConfig = ChatGPTOAuthConfiguration(
+            issuerURL: URL(string: "http://127.0.0.1:9")!,
+            callbackHost: "127.0.0.1",
+            callbackPort: 0
+        )
+        let gateway = RelayGateway(
+            config: RelayGatewayConfig(
+                persisted: RelayPersistedConfig(host: "127.0.0.1", port: 0),
+                chatGPTOAuth: oauthConfig,
+                dataDirectory: tempDir
+            ),
+            clock: clock,
+            urlSessionConfiguration: directConfig
+        )
+        _ = try await gateway.start()
+
+        do {
+            let session = try await gateway.beginChatGPTOAuthLogin(configuration: oauthConfig)
+            let completionTask = Task { try await session.waitForCompletion() }
+
+            // 1. Duplicate state query parameters with wrong state must return 400 without trapping.
+            var dupStateComps = URLComponents(url: session.redirectURI, resolvingAgainstBaseURL: false)!
+            dupStateComps.queryItems = [
+                URLQueryItem(name: "state", value: "wrong-a"),
+                URLQueryItem(name: "state", value: "wrong-b"),
+                URLQueryItem(name: "code", value: "ignored"),
+            ]
+            let (_, dupStateResp) = try await client.data(from: dupStateComps.url!)
+            #expect((dupStateResp as? HTTPURLResponse)?.statusCode == 400)
+
+            // 2. Duplicate state + HTML-special characters in error parameter must be safely escaped in HTML response.
+            let maliciousError = "<script>alert(\"x&y\")</script>'z'"
+            var errorComps = URLComponents(url: session.redirectURI, resolvingAgainstBaseURL: false)!
+            errorComps.queryItems = [
+                URLQueryItem(name: "state", value: session.state),
+                URLQueryItem(name: "state", value: "duplicate-ignored"),
+                URLQueryItem(name: "error", value: maliciousError),
+                URLQueryItem(name: "error", value: "second-error-ignored"),
+            ]
+            let (errorData, errorResp) = try await client.data(from: errorComps.url!)
+            #expect((errorResp as? HTTPURLResponse)?.statusCode == 400)
+            let html = String(decoding: errorData, as: UTF8.self)
+            #expect(!html.contains("<script>"))
+            #expect(html.contains("&lt;script&gt;alert(&quot;x&amp;y&quot;)&lt;/script&gt;&#39;z&#39;"))
+
+            do {
+                _ = try await completionTask.value
+                Issue.record("Expected OAuth provider error")
+            } catch let error as ChatGPTOAuthError {
+                #expect(error == .oauthProviderError(code: maliciousError, description: nil))
+            }
+
+            client.invalidateAndCancel()
+            try await gateway.stop()
+        } catch {
+            client.invalidateAndCancel()
+            try? await gateway.stop()
+            throw error
+        }
+    }
+
+    @Test("Selected ChatGPT account persists to config.json and survives gateway restarts with backward-compatible decoding")
+    func selectedChatGPTAccountPersistsAcrossGatewayRestart() async throws {
+        let clock = ManualClock(initialDate: Date(timeIntervalSince1970: 1_760_700_000))
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("relaybar-chatgpt-selected-persist-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = RelayConfigStore(dataDirectory: tempDir)
+
+        // 1. Backward compatibility: legacy config.json without selectedChatGPTAccountID must decode cleanly.
+        let legacyJSON = """
+        {
+          "bailianAccounts": [],
+          "chatGPTAccounts": [
+            {
+              "baseURL": "https://chatgpt.com/backend-api/codex",
+              "displayName": "Account One",
+              "id": "cg-one",
+              "isEnabled": true,
+              "models": []
+            },
+            {
+              "baseURL": "https://chatgpt.com/backend-api/codex",
+              "displayName": "Account Two",
+              "id": "cg-two",
+              "isEnabled": true,
+              "models": []
+            }
+          ],
+          "defaultProxyMode": {"systemDefault": {}},
+          "defaultUpstreams": {
+            "anthropicMessages": "bailian",
+            "chatCompletions": "openai",
+            "responses": "openai"
+          },
+          "host": "127.0.0.1",
+          "localAuthEnabled": false,
+          "openAIAccounts": [],
+          "port": 0,
+          "primaryAccountIDs": {
+            "chatgpt": "cg-one"
+          },
+          "retentionDays": 90,
+          "routingRules": [],
+          "upstreamProxyOverrides": {}
+        }
+        """
+        try Data(legacyJSON.utf8).write(to: store.configFileURL)
+
+        let initialLoaded = try store.loadGatewayConfig()
+        #expect(initialLoaded.chatGPTAccounts.count == 2)
+
+        // 2. Gateway #1 starts with primary cg-one active, then switches observed account to cg-two.
+        let gateway1 = RelayGateway(config: initialLoaded, clock: clock)
+        _ = try await gateway1.start()
+        do {
+            #expect(await gateway1.statusSnapshot().activeChatGPTAccountID == "cg-one")
+            await gateway1.selectActiveChatGPTAccount("cg-two")
+            #expect(await gateway1.statusSnapshot().activeChatGPTAccountID == "cg-two")
+            try await gateway1.stop()
+        } catch {
+            try? await gateway1.stop()
+            throw error
+        }
+
+        // 3. Gateway #2 reloads from disk and immediately restores cg-two as the active ChatGPT account.
+        let reloadedConfig = try store.loadGatewayConfig()
+        let gateway2 = RelayGateway(config: reloadedConfig, clock: clock)
+        _ = try await gateway2.start()
+        do {
+            let restoredSnapshot = await gateway2.statusSnapshot()
+            #expect(restoredSnapshot.activeChatGPTAccountID == "cg-two")
+            try await gateway2.stop()
+        } catch {
+            try? await gateway2.stop()
+            throw error
+        }
+    }
+
+    @Test("Re-authenticating a cooled-down ChatGPT account via Codex re-import immediately clears cooldown")
+    func reauthenticatingCooledDownChatGPTAccountClearsCooldownImmediately() async throws {
+        let clock = ManualClock(initialDate: Date(timeIntervalSince1970: 1_760_800_000))
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("relaybar-chatgpt-reauth-cooldown-\(UUID().uuidString)", isDirectory: true)
+        let dataDir = tempRoot.appendingPathComponent("app-data", isDirectory: true)
+        let codexDir = tempRoot.appendingPathComponent("codex-home", isDirectory: true)
+        try FileManager.default.createDirectory(at: dataDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: codexDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+        let expTimestamp = Int(clock.now.timeIntervalSince1970) + 3600
+        let staleAccessToken = makeTestJWT(payload: [
+            "exp": expTimestamp,
+            "https://api.openai.com/auth": [
+                "chatgpt_account_id": "acct-reauth-5555",
+                "chatgpt_plan_type": "plus",
+            ],
+            "https://api.openai.com/profile": [
+                "email": "reauth@example.com",
+            ],
+        ])
+        let freshAccessToken = makeTestJWT(payload: [
+            "exp": expTimestamp + 3600,
+            "nonce": "fresh-v2",
+            "https://api.openai.com/auth": [
+                "chatgpt_account_id": "acct-reauth-5555",
+                "chatgpt_plan_type": "plus",
+            ],
+            "https://api.openai.com/profile": [
+                "email": "reauth@example.com",
+            ],
+        ])
+
+        let oauthStub = StubHTTPServer { _, writer in
+            try await writer.send(
+                status: .badRequest,
+                headers: [("Content-Type", "application/json")],
+                body: Data("{\"error\":\"invalid_grant\"}".utf8)
+            )
+        }
+        let codexStub = StubHTTPServer { req, writer in
+            guard req.headerValue("Authorization") == "Bearer \(freshAccessToken)" else {
+                try await writer.send(
+                    status: .unauthorized,
+                    headers: [("Content-Type", "application/json")],
+                    body: Data("{\"error\":{\"message\":\"Session revoked\"}}".utf8)
+                )
+                return
+            }
+            let body = """
+            {"id":"resp_recovered","object":"response","model":"gpt-5.3-codex","output":[],"usage":{"input_tokens":8,"output_tokens":4}}
+            """
+            try await writer.send(
+                status: .ok,
+                headers: [("Content-Type", "application/json")],
+                body: Data(body.utf8)
+            )
+        }
+        try await oauthStub.start()
+        try await codexStub.start()
+
+        let directConfig = URLSessionConfiguration.ephemeral
+        directConfig.connectionProxyDictionary = [:]
+        let client = URLSession(configuration: directConfig)
+
+        let codexBaseURL = codexStub.baseURL.appendingPathComponent("backend-api/codex")
+        let gateway = RelayGateway(
+            config: RelayGatewayConfig(
+                persisted: RelayPersistedConfig(host: "127.0.0.1", port: 0),
+                chatGPTOAuth: ChatGPTOAuthConfiguration(issuerURL: oauthStub.baseURL, callbackPort: 0),
+                chatGPTQuotaPollInterval: 3600,
+                dataDirectory: dataDir
+            ),
+            clock: clock,
+            urlSessionConfiguration: directConfig
+        )
+        let address = try await gateway.start()
+
+        do {
+            let codexAuthURL = codexDir.appendingPathComponent("auth.json")
+            func writeCodexAuth(accessToken: String, refreshToken: String) throws {
+                let authJSON = """
+                {
+                  "auth_mode": "chatgpt",
+                  "tokens": {
+                    "access_token": "\(accessToken)",
+                    "refresh_token": "\(refreshToken)",
+                    "account_id": "acct-reauth-5555"
+                  }
+                }
+                """
+                try Data(authJSON.utf8).write(to: codexAuthURL)
+            }
+
+            // 1. Import initial stale credential.
+            try writeCodexAuth(accessToken: staleAccessToken, refreshToken: "rt_stale")
+            let initial = try await gateway.importCodexAuth(from: codexAuthURL, baseURL: codexBaseURL)
+
+            // 2. Request fails with 401 -> refresh fails -> account enters cooldown.
+            var req1 = URLRequest(url: address.baseURL.appendingPathComponent("chatgpt/v1/responses"))
+            req1.httpMethod = "POST"
+            req1.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req1.httpBody = Data("{\"model\":\"gpt-5.3-codex\",\"stream\":false,\"input\":\"ping\"}".utf8)
+            let (_, resp1) = try await client.data(for: req1)
+            #expect((resp1 as? HTTPURLResponse)?.statusCode == 401)
+
+            let healthBefore = await gateway.accountHealthSnapshots()
+            let cooled = try #require(healthBefore.first { $0.accountID == initial.account.id })
+            #expect(cooled.status == .coolingDown)
+
+            // 3. Re-import fresh credential without advancing clock -> cooldown must clear immediately.
+            try writeCodexAuth(accessToken: freshAccessToken, refreshToken: "rt_fresh")
+            _ = try await gateway.importCodexAuth(from: codexAuthURL, baseURL: codexBaseURL)
+
+            let healthAfter = await gateway.accountHealthSnapshots()
+            let recovered = try #require(healthAfter.first { $0.accountID == initial.account.id })
+            #expect(recovered.status == .healthy)
+            #expect(recovered.cooldownUntil == nil)
+
+            // 4. Subsequent request succeeds immediately without waiting for cooldown expiry.
+            let (_, resp2) = try await client.data(for: req1)
+            #expect((resp2 as? HTTPURLResponse)?.statusCode == 200)
+
+            client.invalidateAndCancel()
+            try await gateway.stop()
+            try await codexStub.stop()
+            try await oauthStub.stop()
+        } catch {
+            client.invalidateAndCancel()
+            try? await gateway.stop()
+            try? await codexStub.stop()
+            try? await oauthStub.stop()
+            throw error
+        }
+    }
 }
 
 private final class LockedFlagBox: @unchecked Sendable {

@@ -143,70 +143,40 @@ actor ChatGPTQuotaPoller {
         )
 
         do {
-            var credential = try await tokenManager.validCredential(
-                for: account.id,
-                sessionConfiguration: sessionConfig
+            let result = try await ChatGPTUsageClient.fetchUsage(
+                accountID: account.id,
+                usageURL: usageURL,
+                tokenManager: tokenManager,
+                sessionConfiguration: sessionConfig,
+                clock: clock
             )
 
-            var (data, httpResponse) = try await fetchUsage(
-                url: usageURL,
-                credential: credential,
-                sessionConfiguration: sessionConfig
-            )
-
-            if httpResponse.statusCode == 401 {
-                credential = try await tokenManager.refreshAfterUnauthorized(
-                    for: account.id,
-                    failedAccessToken: credential.accessToken,
-                    sessionConfiguration: sessionConfig
-                )
-                (data, httpResponse) = try await fetchUsage(
-                    url: usageURL,
-                    credential: credential,
-                    sessionConfiguration: sessionConfig
-                )
-            }
-
-            let now = clock.now
-            let rawHeaders = httpResponse.allHeaderFields.map {
-                (String(describing: $0.key), String(describing: $0.value))
-            }
-            let headerUpdate = ChatGPTQuotaParser.parseResponseHeaders(rawHeaders, now: now)
-
-            guard (200..<300).contains(httpResponse.statusCode) else {
-                if headerUpdate.hasAnyWindowData {
+            guard (200..<300).contains(result.statusCode) else {
+                if result.headerUpdate.hasAnyWindowData {
                     quotaRegistry.applyUpdate(
                         accountID: account.id,
-                        update: headerUpdate,
+                        update: result.headerUpdate,
                         source: .responseHeaders,
-                        refreshedAt: now
+                        refreshedAt: result.fetchedAt
                     )
                 }
                 let secrets = configBox.current.credentials.allSecrets
                 let summary = ErrorSummarySanitizer.buildSummary(
-                    statusCode: httpResponse.statusCode,
-                    errorBody: data,
+                    statusCode: result.statusCode,
+                    errorBody: result.data,
                     transportError: nil,
                     knownSecrets: secrets
-                ) ?? "HTTP \(httpResponse.statusCode)"
+                ) ?? "HTTP \(result.statusCode)"
                 quotaRegistry.recordRefreshError(accountID: account.id, error: summary)
                 return
             }
 
-            let bodyUpdate = ChatGPTQuotaParser.parseUsageJSON(data, now: now)
-            let merged = ChatGPTQuotaUpdate(
-                primaryWindow: bodyUpdate?.primaryWindow ?? headerUpdate.primaryWindow,
-                secondaryWindow: bodyUpdate?.secondaryWindow ?? headerUpdate.secondaryWindow,
-                planType: bodyUpdate?.planType ?? headerUpdate.planType,
-                email: bodyUpdate?.email ?? headerUpdate.email
-            )
-
-            if merged.hasAnyWindowData || merged.planType != nil || merged.email != nil {
+            if result.mergedUpdate.hasAnyWindowData || result.mergedUpdate.planType != nil || result.mergedUpdate.email != nil {
                 quotaRegistry.applyUpdate(
                     accountID: account.id,
-                    update: merged,
+                    update: result.mergedUpdate,
                     source: .usageAPI,
-                    refreshedAt: now
+                    refreshedAt: result.fetchedAt
                 )
             } else {
                 quotaRegistry.recordRefreshError(accountID: account.id, error: "Unrecognized quota payload")
@@ -216,29 +186,5 @@ actor ChatGPTQuotaPoller {
             let sanitized = ErrorSummarySanitizer.sanitize(error.localizedDescription, knownSecrets: secrets)
             quotaRegistry.recordRefreshError(accountID: account.id, error: sanitized)
         }
-    }
-
-    private func fetchUsage(
-        url: URL,
-        credential: ChatGPTOAuthCredential,
-        sessionConfiguration: URLSessionConfiguration
-    ) async throws -> (Data, HTTPURLResponse) {
-        var request = URLRequest(url: url)
-        request.httpMethod = "GET"
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        ChatGPTCodexAdapter.applyCodexHeaders(
-            to: &request,
-            accessToken: credential.accessToken,
-            accountID: credential.accountID
-        )
-
-        let session = URLSession(configuration: sessionConfiguration)
-        defer { session.finishTasksAndInvalidate() }
-
-        let (data, response) = try await session.data(for: request)
-        guard let httpResponse = response as? HTTPURLResponse else {
-            throw URLError(.badServerResponse)
-        }
-        return (data, httpResponse)
     }
 }

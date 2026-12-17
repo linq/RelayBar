@@ -52,7 +52,7 @@ public actor RelayGateway {
             clock: clock
         )
         self.healthRegistry = healthRegistry
-        let quotaRegistry = ChatGPTQuotaRegistry()
+        let quotaRegistry = ChatGPTQuotaRegistry(selectedAccountID: config.selectedChatGPTAccountID)
         self.quotaRegistry = quotaRegistry
         let tokenManager = ChatGPTTokenManager(
             configBox: configBox,
@@ -72,6 +72,7 @@ public actor RelayGateway {
             host: config.host,
             version: config.version,
             retentionDays: config.retentionDays,
+            metricsDatabaseURL: config.dataDirectory.appendingPathComponent("metrics.sqlite"),
             clock: clock,
             calendar: calendar
         )
@@ -185,6 +186,7 @@ public actor RelayGateway {
             primaryAccountIDs: normalizedPersisted.primaryAccountIDs,
             validAccountIDs: validAccounts
         )
+        quotaRegistry.selectAccount(normalizedPersisted.selectedChatGPTAccountID)
 
         if let newChannel, let newAddress {
             let oldChannel = serverChannel
@@ -283,7 +285,13 @@ public actor RelayGateway {
     }
 
     public func selectActiveChatGPTAccount(_ accountID: String?) {
-        quotaRegistry.selectAccount(accountID)
+        let normalized = (accountID?.isEmpty == false) ? accountID : nil
+        let persisted = configBox.update { config -> RelayPersistedConfig in
+            config.selectedChatGPTAccountID = normalized
+            return config.persistedConfig
+        }
+        try? configStore.save(config: persisted)
+        quotaRegistry.selectAccount(normalized)
     }
 
     public func refreshChatGPTQuotas(accountID: String? = nil) async {
@@ -452,6 +460,7 @@ public actor RelayGateway {
         }
 
         try configStore.save(config: persisted, credentials: credentials)
+        healthRegistry.clearCooldown(upstreamType: .chatGPT, accountID: authenticated.account.id)
         if becamePrimary {
             healthRegistry.setPrimaryAccountID(authenticated.account.id, for: .chatGPT)
         } else {

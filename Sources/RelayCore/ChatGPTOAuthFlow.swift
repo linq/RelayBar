@@ -551,9 +551,10 @@ private final class LoopbackOAuthCallbackListener: @unchecked Sendable {
             }
 
             let query = Dictionary(
-                uniqueKeysWithValues: (comps.queryItems ?? []).compactMap { item in
+                (comps.queryItems ?? []).compactMap { item in
                     item.value.map { (item.name, $0) }
-                }
+                },
+                uniquingKeysWith: { first, _ in first }
             )
 
             guard query["state"] == expectedState else {
@@ -603,11 +604,13 @@ private final class LoopbackOAuthCallbackListener: @unchecked Sendable {
             title: String,
             body: String
         ) {
+            let escapedTitle = Self.htmlEscape(title)
+            let escapedBody = Self.htmlEscape(body)
             let html = """
             <!doctype html>
-            <html><head><meta charset="utf-8"><title>\(title)</title></head>
+            <html><head><meta charset="utf-8"><title>\(escapedTitle)</title></head>
             <body style="font-family:-apple-system,sans-serif;padding:32px;line-height:1.5;">
-            <h2>\(title)</h2><p>\(body)</p>
+            <h2>\(escapedTitle)</h2><p>\(escapedBody)</p>
             </body></html>
             """
             let bytes = Data(html.utf8)
@@ -623,6 +626,28 @@ private final class LoopbackOAuthCallbackListener: @unchecked Sendable {
             channel.writeAndFlush(HTTPServerResponsePart.end(nil)).whenComplete { _ in
                 channel.close(promise: nil)
             }
+        }
+
+        private static func htmlEscape(_ text: String) -> String {
+            var escaped = String()
+            escaped.reserveCapacity(text.count)
+            for scalar in text.unicodeScalars {
+                switch scalar {
+                case "&":
+                    escaped.append("&amp;")
+                case "<":
+                    escaped.append("&lt;")
+                case ">":
+                    escaped.append("&gt;")
+                case "\"":
+                    escaped.append("&quot;")
+                case "'":
+                    escaped.append("&#39;")
+                default:
+                    escaped.unicodeScalars.append(scalar)
+                }
+            }
+            return escaped
         }
     }
 }
