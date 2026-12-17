@@ -19,6 +19,7 @@ struct ResolvedUpstreamTarget: Sendable, Equatable {
     let isCountTokens: Bool
     let upstreamType: UpstreamType
     let accountID: String
+    let chatGPTAccountID: String?
     let baseURL: URL
     let forwardedURI: String
     let auth: UpstreamAuthHeader
@@ -98,6 +99,7 @@ struct RelayRouter: Sendable {
 
     private struct AccountCandidate: Sendable {
         let id: String
+        let chatGPTAccountID: String?
         let upstreamType: UpstreamType
         let baseURL: URL
         let auth: UpstreamAuthHeader
@@ -241,6 +243,7 @@ struct RelayRouter: Sendable {
                 isCountTokens: isCountTokens,
                 upstreamType: upstreamType,
                 accountID: candidate.id,
+                chatGPTAccountID: candidate.chatGPTAccountID,
                 baseURL: candidate.baseURL,
                 forwardedURI: forwardedURI,
                 auth: candidate.auth,
@@ -327,6 +330,7 @@ struct RelayRouter: Sendable {
                 }
                 return AccountCandidate(
                     id: account.id,
+                    chatGPTAccountID: nil,
                     upstreamType: .openAI,
                     baseURL: account.baseURL,
                     auth: .bearer(apiKey),
@@ -346,6 +350,7 @@ struct RelayRouter: Sendable {
                 let isAnthropic = (protocolKind == .anthropicMessages)
                 return AccountCandidate(
                     id: account.id,
+                    chatGPTAccountID: nil,
                     upstreamType: .bailian,
                     baseURL: isAnthropic ? account.effectiveAnthropicBaseURL : account.effectiveOpenAIBaseURL,
                     auth: isAnthropic ? .anthropicAPIKey(apiKey) : .bearer(apiKey),
@@ -364,6 +369,7 @@ struct RelayRouter: Sendable {
                 }
                 return AccountCandidate(
                     id: account.id,
+                    chatGPTAccountID: cred.accountID,
                     upstreamType: .chatGPT,
                     baseURL: account.baseURL,
                     auth: .bearer(cred.accessToken),

@@ -20,6 +20,7 @@ final class RelayObservabilityHub: @unchecked Sendable {
         var store: SQLiteMetricsStore?
         var subscribers: [UUID: Subscriber] = [:]
         var accountHealthProvider: (@Sendable (Date) -> [AccountHealthSnapshot])?
+        var chatGPTQuotaProvider: (@Sendable () -> (activeAccountID: String?, quotas: [ChatGPTAccountQuotaSnapshot]))?
     }
 
     private let clock: any RelayClock
@@ -79,6 +80,12 @@ final class RelayObservabilityHub: @unchecked Sendable {
 
     func setAccountHealthProvider(_ provider: (@Sendable (Date) -> [AccountHealthSnapshot])?) {
         state.withLock { $0.accountHealthProvider = provider }
+    }
+
+    func setChatGPTQuotaProvider(
+        _ provider: (@Sendable () -> (activeAccountID: String?, quotas: [ChatGPTAccountQuotaSnapshot]))?
+    ) {
+        state.withLock { $0.chatGPTQuotaProvider = provider }
     }
 
     func notifyStateChanged() {
@@ -166,7 +173,8 @@ final class RelayObservabilityHub: @unchecked Sendable {
                 version: state.version,
                 inFlight: state.inFlight,
                 store: state.store,
-                accountHealthProvider: state.accountHealthProvider
+                accountHealthProvider: state.accountHealthProvider,
+                chatGPTQuotaProvider: state.chatGPTQuotaProvider
             )
         }
 
@@ -186,6 +194,7 @@ final class RelayObservabilityHub: @unchecked Sendable {
         }
 
         let accountHealth = meta.accountHealthProvider?(now) ?? []
+        let quotaState = meta.chatGPTQuotaProvider?() ?? (activeAccountID: nil, quotas: [])
 
         return RelayStatusSnapshot(
             isRunning: meta.isRunning,
@@ -196,7 +205,9 @@ final class RelayObservabilityHub: @unchecked Sendable {
             inFlightRequests: meta.inFlight,
             recentRequests: recent,
             todaySummary: summary,
-            accountHealth: accountHealth
+            accountHealth: accountHealth,
+            activeChatGPTAccountID: quotaState.activeAccountID,
+            chatGPTQuotas: quotaState.quotas
         )
     }
 
@@ -261,7 +272,9 @@ final class RelayObservabilityHub: @unchecked Sendable {
                     inFlightRequests: baseSnapshot.inFlightRequests,
                     recentRequests: Array(baseSnapshot.recentRequests.prefix(subscriber.recentLimit)),
                     todaySummary: baseSnapshot.todaySummary,
-                    accountHealth: baseSnapshot.accountHealth
+                    accountHealth: baseSnapshot.accountHealth,
+                    activeChatGPTAccountID: baseSnapshot.activeChatGPTAccountID,
+                    chatGPTQuotas: baseSnapshot.chatGPTQuotas
                 )
                 subscriber.continuation.yield(tailored)
             }
