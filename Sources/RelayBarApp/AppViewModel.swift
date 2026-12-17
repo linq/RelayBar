@@ -38,12 +38,15 @@ enum MainWindowTab: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+struct InlineBannerMessage: Equatable, Sendable {
+    let text: String
+    let isError: Bool
+}
+
 @MainActor
 @Observable
 final class AppViewModel {
     private let gateway: RelayGateway
-    private let configuredHost: String
-    private let configuredPort: Int
     private let isDemoMode: Bool
     private let demoState: DemoGatewayState
     private let demoQuotaOverride: Double?
@@ -51,20 +54,46 @@ final class AppViewModel {
     private var streamTask: Task<Void, Never>?
     private var panelTickerTask: Task<Void, Never>?
     private var copyResetTask: Task<Void, Never>?
+    private var snippetCopyResetTask: Task<Void, Never>?
+    private var tokenCopyResetTask: Task<Void, Never>?
+    private var bannerResetTask: Task<Void, Never>?
+    private var settingsBannerResetTask: Task<Void, Never>?
     private var overviewQueryTask: Task<Void, Never>?
     private var logsQueryTask: Task<Void, Never>?
+    private var oauthTask: Task<Void, Never>?
+    private var activeOAuthSession: ChatGPTOAuthSession?
     private var isMainWindowVisible: Bool = false
 
     var snapshot: RelayStatusSnapshot
+    var persistedConfig: RelayPersistedConfig
+    var credentials: RelayCredentials
+    let dataDirectoryPath: String
+
     var selectedTab: MainWindowTab = .overview
     var selectedOverviewRange: MetricsTimeRange = .today
     var overviewSummary: OverviewMetricsSummary = .empty(for: .today)
     var logFilter: RequestLogFilter = RequestLogFilter(timeRange: .all, limit: 200)
     var logQueryResult: RequestHistoryQueryResult = .empty
     var selectedLogRecordID: String?
+
+    var selectedProviderTab: UpstreamType = .chatGPT
+    var selectedSnippetKind: ClientSnippetKind = .codexCLI
+    var testingAccountKeys: Set<String> = []
+    var connectivityResults: [String: UpstreamConnectivityResult] = [:]
+    var isOAuthLoginInProgress: Bool = false
+    var providersBanner: InlineBannerMessage?
+    var settingsBanner: InlineBannerMessage?
+
+    var launchAtLoginEnabled: Bool
+    var isLaunchAtLoginSupported: Bool
+    var launchAtLoginNote: String?
+
     var isTogglingGateway: Bool = false
     var isRefreshingQuota: Bool = false
+    var isApplyingSettings: Bool = false
     var justCopiedBaseURL: Bool = false
+    var justCopiedSnippet: Bool = false
+    var justCopiedToken: Bool = false
     var gatewayErrorMessage: String?
     var panelNow: Date = Date()
 
@@ -76,14 +105,28 @@ final class AppViewModel {
         self.demoState = options.demoGatewayState
         self.demoQuotaOverride = options.demoFiveHourQuota
 
-        let store = RelayConfigStore()
-        let loadedConfig = (try? store.loadGatewayConfig()) ?? RelayGatewayConfig()
-        self.configuredHost = loadedConfig.host
-        self.configuredPort = loadedConfig.port
+        let dataDirURL: URL = {
+            if let path = options.dataDirectoryPath, !path.isEmpty {
+                return URL(fileURLWithPath: path, isDirectory: true)
+            }
+            return RelayGatewayConfig.defaultDataDirectory
+        }()
+        self.dataDirectoryPath = dataDirURL.path
+
+        let store = RelayConfigStore(dataDirectory: dataDirURL)
+        let loadedConfig = (try? store.loadGatewayConfig()) ?? RelayGatewayConfig(dataDirectory: dataDirURL)
         self.gateway = RelayGateway(config: loadedConfig)
+
+        let loginState = LaunchAtLoginController.currentState()
+        self.launchAtLoginEnabled = loginState.isEnabled
+        self.isLaunchAtLoginSupported = loginState.isSupported
+        self.launchAtLoginNote = loginState.statusNote
 
         if options.useDemoData {
             let now = Date()
+            self.persistedConfig = DemoSnapshotFactory.makeDemoPersistedConfig()
+            self.credentials = DemoSnapshotFactory.makeDemoCredentials()
+            self.connectivityResults = DemoSnapshotFactory.makeDemoConnectivityResults()
             self.snapshot = DemoSnapshotFactory.makeSnapshot(
                 fiveHourRemaining: options.demoFiveHourQuota,
                 state: options.demoGatewayState,
@@ -100,6 +143,8 @@ final class AppViewModel {
             self.logQueryResult = demoLogs
             self.selectedLogRecordID = demoLogs.records.first?.id
         } else {
+            self.persistedConfig = loadedConfig.persistedConfig
+            self.credentials = loadedConfig.credentials
             self.snapshot = RelayStatusSnapshot(
                 isRunning: false,
                 host: loadedConfig.host,
@@ -123,11 +168,14 @@ final class AppViewModel {
     }
 
     var effectiveHost: String {
-        snapshot.host.isEmpty ? configuredHost : snapshot.host
+        if !snapshot.host.isEmpty {
+            return snapshot.host
+        }
+        return persistedConfig.host.isEmpty ? "127.0.0.1" : persistedConfig.host
     }
 
     var effectivePort: Int {
-        snapshot.port ?? configuredPort
+        snapshot.port ?? persistedConfig.port
     }
 
     var baseURLString: String {
@@ -151,7 +199,8 @@ final class AppViewModel {
 
     var activeChatGPTQuota: ChatGPTAccountQuotaSnapshot? {
         if let activeID = snapshot.activeChatGPTAccountID,
-           let matched = snapshot.chatGPTQuotas.first(where: { $0.accountID == activeID }) {
+           let matched = snapshot.chatGPTQuotas.first(where: { $0.accountID == activeID })
+        {
             return matched
         }
         return snapshot.chatGPTQuotas.first
@@ -187,6 +236,49 @@ final class AppViewModel {
             || logFilter.status != .all
             || logFilter.timeRange != .all
             || !(logFilter.modelQuery?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+    }
+
+    var currentClientSnippet: ClientConfigSnippet {
+        ClientConfigSnippetBuilder.buildSnippet(
+            kind: selectedSnippetKind,
+            host: effectiveHost,
+            port: effectivePort,
+            localAuthEnabled: persistedConfig.localAuthEnabled,
+            localBearerToken: credentials.localBearerToken
+        )
+    }
+
+    func accountKey(upstreamType: UpstreamType, accountID: String) -> String {
+        "\(upstreamType.rawValue):\(accountID)"
+    }
+
+    func accountHealth(upstreamType: UpstreamType, accountID: String) -> AccountHealthSnapshot? {
+        snapshot.accountHealth.first {
+            $0.upstreamType == upstreamType && $0.accountID == accountID
+        }
+    }
+
+    func isPrimaryAccount(upstreamType: UpstreamType, accountID: String) -> Bool {
+        persistedConfig.primaryAccountIDs[upstreamType] == accountID
+    }
+
+    func accountCount(for upstreamType: UpstreamType) -> Int {
+        switch upstreamType {
+        case .chatGPT: return persistedConfig.chatGPTAccounts.count
+        case .openAI: return persistedConfig.openAIAccounts.count
+        case .bailian: return persistedConfig.bailianAccounts.count
+        }
+    }
+
+    func accountIDs(for upstreamType: UpstreamType) -> [(id: String, name: String)] {
+        switch upstreamType {
+        case .chatGPT:
+            return persistedConfig.chatGPTAccounts.map { ($0.id, $0.displayName) }
+        case .openAI:
+            return persistedConfig.openAIAccounts.map { ($0.id, $0.displayName) }
+        case .bailian:
+            return persistedConfig.bailianAccounts.map { ($0.id, $0.displayName) }
+        }
     }
 
     // MARK: - Lifecycle
@@ -226,6 +318,8 @@ final class AppViewModel {
             panelNow = Date()
             refreshOverviewMetrics()
             refreshRequestLogs()
+            refreshLaunchAtLoginState()
+            syncConfigFromGateway()
         }
     }
 
@@ -236,8 +330,11 @@ final class AppViewModel {
             refreshOverviewMetrics()
         case .requests:
             refreshRequestLogs()
-        case .upstreams, .settings:
-            break
+        case .upstreams:
+            syncConfigFromGateway()
+        case .settings:
+            refreshLaunchAtLoginState()
+            syncConfigFromGateway()
         }
     }
 
@@ -308,12 +405,9 @@ final class AppViewModel {
 
     private func logTimeRangeMatchingOverview() -> RequestLogTimeRange {
         switch selectedOverviewRange {
-        case .today:
-            return .today
-        case .last7Days:
-            return .last7Days
-        case .last30Days:
-            return .last30Days
+        case .today: return .today
+        case .last7Days: return .last7Days
+        case .last30Days: return .last30Days
         }
     }
 
@@ -334,15 +428,28 @@ final class AppViewModel {
         panelTickerTask = nil
         copyResetTask?.cancel()
         copyResetTask = nil
+        snippetCopyResetTask?.cancel()
+        snippetCopyResetTask = nil
+        tokenCopyResetTask?.cancel()
+        tokenCopyResetTask = nil
+        bannerResetTask?.cancel()
+        bannerResetTask = nil
+        settingsBannerResetTask?.cancel()
+        settingsBannerResetTask = nil
         overviewQueryTask?.cancel()
         overviewQueryTask = nil
         logsQueryTask?.cancel()
         logsQueryTask = nil
+        oauthTask?.cancel()
+        oauthTask = nil
 
         guard !isDemoMode else { return }
         let gateway = self.gateway
+        let oauthSession = self.activeOAuthSession
+        self.activeOAuthSession = nil
         let semaphore = DispatchSemaphore(value: 0)
         Task.detached {
+            await oauthSession?.cancel()
             try? await gateway.stop()
             semaphore.signal()
         }
@@ -361,6 +468,16 @@ final class AppViewModel {
         }
     }
 
+    private func syncConfigFromGateway() {
+        guard !isDemoMode else { return }
+        let gateway = self.gateway
+        Task { [weak self] in
+            let current = await gateway.currentConfig()
+            self?.persistedConfig = current.persistedConfig
+            self?.credentials = current.credentials
+        }
+    }
+
     private func applySnapshot(_ next: RelayStatusSnapshot) {
         self.snapshot = next
         self.onStatusChange?()
@@ -373,7 +490,7 @@ final class AppViewModel {
         }
     }
 
-    // MARK: - Commands
+    // MARK: - Gateway Commands
 
     func startGateway() async {
         guard !isTogglingGateway else { return }
@@ -509,6 +626,628 @@ final class AppViewModel {
             try? await Task.sleep(for: .milliseconds(1500))
             guard !Task.isCancelled else { return }
             self?.justCopiedBaseURL = false
+        }
+    }
+
+    func copyCurrentSnippet() {
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(currentClientSnippet.content, forType: .string)
+
+        justCopiedSnippet = true
+        snippetCopyResetTask?.cancel()
+        snippetCopyResetTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(1500))
+            guard !Task.isCancelled else { return }
+            self?.justCopiedSnippet = false
+        }
+    }
+
+    func copyLocalBearerToken(_ token: String) {
+        guard !token.isEmpty else { return }
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(token, forType: .string)
+
+        justCopiedToken = true
+        tokenCopyResetTask?.cancel()
+        tokenCopyResetTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(1500))
+            guard !Task.isCancelled else { return }
+            self?.justCopiedToken = false
+        }
+    }
+
+    // MARK: - Providers & Routing Persistence
+
+    private func commitConfiguration(
+        persisted nextPersisted: RelayPersistedConfig,
+        credentials nextCredentials: RelayCredentials,
+        successMessage: String?,
+        target: BannerTarget
+    ) async -> Bool {
+        if isDemoMode {
+            persistedConfig = nextPersisted
+            credentials = nextCredentials
+            if snapshot.isRunning {
+                snapshot = RelayStatusSnapshot(
+                    isRunning: snapshot.isRunning,
+                    host: nextPersisted.host,
+                    port: nextPersisted.port,
+                    version: snapshot.version,
+                    generatedAt: Date(),
+                    inFlightRequests: snapshot.inFlightRequests,
+                    recentRequests: snapshot.recentRequests,
+                    todaySummary: snapshot.todaySummary,
+                    accountHealth: snapshot.accountHealth,
+                    activeChatGPTAccountID: snapshot.activeChatGPTAccountID,
+                    chatGPTQuotas: snapshot.chatGPTQuotas
+                )
+            }
+            if let successMessage {
+                showBanner(successMessage, isError: false, target: target)
+            }
+            onStatusChange?()
+            return true
+        }
+
+        do {
+            let bound = try await gateway.applyConfiguration(
+                persisted: nextPersisted,
+                credentials: nextCredentials
+            )
+            let latestConfig = await gateway.currentConfig()
+            persistedConfig = latestConfig.persistedConfig
+            credentials = latestConfig.credentials
+            let updatedSnapshot = await gateway.statusSnapshot(recentLimit: 20)
+            applySnapshot(updatedSnapshot)
+
+            if let successMessage {
+                let message = bound.map { "\(successMessage) · :\($0.port)" } ?? successMessage
+                showBanner(message, isError: false, target: target)
+            }
+            return true
+        } catch let error as RelayGatewayError {
+            let msg: String
+            switch error {
+            case .failedToBindPort:
+                msg = "Port \(nextPersisted.port) is unavailable — kept previous port"
+            case .invalidPort(let port):
+                msg = "Invalid port \(port) (use 1–65535)"
+            case .alreadyRunning:
+                msg = "Gateway is already running"
+            }
+            showBanner(msg, isError: true, target: target)
+            return false
+        } catch {
+            showBanner(error.localizedDescription, isError: true, target: target)
+            return false
+        }
+    }
+
+    private enum BannerTarget {
+        case providers
+        case settings
+    }
+
+    private func showBanner(_ text: String, isError: Bool, target: BannerTarget) {
+        let banner = InlineBannerMessage(text: text, isError: isError)
+        switch target {
+        case .providers:
+            providersBanner = banner
+            bannerResetTask?.cancel()
+            bannerResetTask = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(isError ? 5 : 3))
+                guard !Task.isCancelled else { return }
+                self?.providersBanner = nil
+            }
+        case .settings:
+            settingsBanner = banner
+            settingsBannerResetTask?.cancel()
+            settingsBannerResetTask = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(isError ? 5 : 3))
+                guard !Task.isCancelled else { return }
+                self?.settingsBanner = nil
+            }
+        }
+    }
+
+    // MARK: - Account CRUD & Health
+
+    func saveOpenAIAccount(_ account: OpenAIAccountConfig, apiKey: String?) {
+        var nextPersisted = persistedConfig
+        var nextCredentials = credentials
+        if let idx = nextPersisted.openAIAccounts.firstIndex(where: { $0.id == account.id }) {
+            nextPersisted.openAIAccounts[idx] = account
+        } else {
+            nextPersisted.openAIAccounts.append(account)
+            if nextPersisted.primaryAccountIDs[.openAI] == nil {
+                nextPersisted.primaryAccountIDs[.openAI] = account.id
+            }
+        }
+        if let apiKey {
+            let trimmed = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                nextCredentials.openAIAPIKeys[account.id] = trimmed
+            }
+        }
+        Task { [weak self] in
+            _ = await self?.commitConfiguration(
+                persisted: nextPersisted,
+                credentials: nextCredentials,
+                successMessage: "Saved \(account.displayName)",
+                target: .providers
+            )
+        }
+    }
+
+    func saveBailianAccount(_ account: BailianAccountConfig, apiKey: String?) {
+        var nextPersisted = persistedConfig
+        var nextCredentials = credentials
+        if let idx = nextPersisted.bailianAccounts.firstIndex(where: { $0.id == account.id }) {
+            nextPersisted.bailianAccounts[idx] = account
+        } else {
+            nextPersisted.bailianAccounts.append(account)
+            if nextPersisted.primaryAccountIDs[.bailian] == nil {
+                nextPersisted.primaryAccountIDs[.bailian] = account.id
+            }
+        }
+        if let apiKey {
+            let trimmed = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                nextCredentials.bailianAPIKeys[account.id] = trimmed
+            }
+        }
+        Task { [weak self] in
+            _ = await self?.commitConfiguration(
+                persisted: nextPersisted,
+                credentials: nextCredentials,
+                successMessage: "Saved \(account.displayName)",
+                target: .providers
+            )
+        }
+    }
+
+    func saveChatGPTAccount(_ account: ChatGPTAccountConfig) {
+        var nextPersisted = persistedConfig
+        let nextCredentials = credentials
+        if let idx = nextPersisted.chatGPTAccounts.firstIndex(where: { $0.id == account.id }) {
+            nextPersisted.chatGPTAccounts[idx] = account
+        }
+        Task { [weak self] in
+            _ = await self?.commitConfiguration(
+                persisted: nextPersisted,
+                credentials: nextCredentials,
+                successMessage: "Updated \(account.displayName)",
+                target: .providers
+            )
+        }
+    }
+
+    func toggleAccountEnabled(upstreamType: UpstreamType, accountID: String) {
+        var nextPersisted = persistedConfig
+        switch upstreamType {
+        case .chatGPT:
+            if let idx = nextPersisted.chatGPTAccounts.firstIndex(where: { $0.id == accountID }) {
+                nextPersisted.chatGPTAccounts[idx].isEnabled.toggle()
+            }
+        case .openAI:
+            if let idx = nextPersisted.openAIAccounts.firstIndex(where: { $0.id == accountID }) {
+                nextPersisted.openAIAccounts[idx].isEnabled.toggle()
+            }
+        case .bailian:
+            if let idx = nextPersisted.bailianAccounts.firstIndex(where: { $0.id == accountID }) {
+                nextPersisted.bailianAccounts[idx].isEnabled.toggle()
+            }
+        }
+        Task { [weak self] in
+            guard let self else { return }
+            _ = await self.commitConfiguration(
+                persisted: nextPersisted,
+                credentials: self.credentials,
+                successMessage: nil,
+                target: .providers
+            )
+        }
+    }
+
+    func deleteAccount(upstreamType: UpstreamType, accountID: String) {
+        var nextPersisted = persistedConfig
+        var nextCredentials = credentials
+        switch upstreamType {
+        case .chatGPT:
+            nextPersisted.chatGPTAccounts.removeAll { $0.id == accountID }
+            nextCredentials.chatGPTTokens.removeValue(forKey: accountID)
+            if nextPersisted.primaryAccountIDs[.chatGPT] == accountID {
+                nextPersisted.primaryAccountIDs[.chatGPT] = nextPersisted.chatGPTAccounts.first?.id
+            }
+        case .openAI:
+            nextPersisted.openAIAccounts.removeAll { $0.id == accountID }
+            nextCredentials.openAIAPIKeys.removeValue(forKey: accountID)
+            if nextPersisted.primaryAccountIDs[.openAI] == accountID {
+                nextPersisted.primaryAccountIDs[.openAI] = nextPersisted.openAIAccounts.first?.id
+            }
+        case .bailian:
+            nextPersisted.bailianAccounts.removeAll { $0.id == accountID }
+            nextCredentials.bailianAPIKeys.removeValue(forKey: accountID)
+            if nextPersisted.primaryAccountIDs[.bailian] == accountID {
+                nextPersisted.primaryAccountIDs[.bailian] = nextPersisted.bailianAccounts.first?.id
+            }
+        }
+        connectivityResults.removeValue(forKey: accountKey(upstreamType: upstreamType, accountID: accountID))
+        Task { [weak self] in
+            _ = await self?.commitConfiguration(
+                persisted: nextPersisted,
+                credentials: nextCredentials,
+                successMessage: "Removed account",
+                target: .providers
+            )
+        }
+    }
+
+    func setPrimaryAccount(upstreamType: UpstreamType, accountID: String) {
+        var nextPersisted = persistedConfig
+        nextPersisted.primaryAccountIDs[upstreamType] = accountID
+        Task { [weak self] in
+            guard let self else { return }
+            _ = await self.commitConfiguration(
+                persisted: nextPersisted,
+                credentials: self.credentials,
+                successMessage: "Primary account updated",
+                target: .providers
+            )
+        }
+    }
+
+    func clearCooldown(upstreamType: UpstreamType, accountID: String) {
+        if isDemoMode {
+            let updatedHealth = snapshot.accountHealth.map { entry -> AccountHealthSnapshot in
+                guard entry.upstreamType == upstreamType && entry.accountID == accountID else {
+                    return entry
+                }
+                return AccountHealthSnapshot(
+                    upstreamType: entry.upstreamType,
+                    accountID: entry.accountID,
+                    isPrimary: entry.isPrimary,
+                    status: .healthy
+                )
+            }
+            snapshot = RelayStatusSnapshot(
+                isRunning: snapshot.isRunning,
+                host: snapshot.host,
+                port: snapshot.port,
+                version: snapshot.version,
+                generatedAt: Date(),
+                inFlightRequests: snapshot.inFlightRequests,
+                recentRequests: snapshot.recentRequests,
+                todaySummary: snapshot.todaySummary,
+                accountHealth: updatedHealth,
+                activeChatGPTAccountID: snapshot.activeChatGPTAccountID,
+                chatGPTQuotas: snapshot.chatGPTQuotas
+            )
+            showBanner("Cleared cooldown", isError: false, target: .providers)
+            return
+        }
+
+        Task { [weak self] in
+            guard let self else { return }
+            await self.gateway.clearCooldown(for: upstreamType, accountID: accountID)
+            let updated = await self.gateway.statusSnapshot(recentLimit: 20)
+            self.applySnapshot(updated)
+            self.showBanner("Cleared cooldown", isError: false, target: .providers)
+        }
+    }
+
+    func testAccountConnectivity(upstreamType: UpstreamType, accountID: String) {
+        let key = accountKey(upstreamType: upstreamType, accountID: accountID)
+        guard !testingAccountKeys.contains(key) else { return }
+        testingAccountKeys.insert(key)
+
+        if isDemoMode {
+            Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(300))
+                guard let self else { return }
+                self.testingAccountKeys.remove(key)
+                self.connectivityResults[key] = UpstreamConnectivityResult(
+                    upstreamType: upstreamType,
+                    accountID: accountID,
+                    isReachable: true,
+                    statusCode: 200,
+                    latencyMs: 92,
+                    detail: "Connected (HTTP 200)"
+                )
+            }
+            return
+        }
+
+        let gateway = self.gateway
+        Task { [weak self] in
+            let result = await gateway.testAccountConnectivity(
+                upstreamType: upstreamType,
+                accountID: accountID
+            )
+            guard let self else { return }
+            self.testingAccountKeys.remove(key)
+            self.connectivityResults[key] = result
+            if upstreamType == .chatGPT && result.isReachable {
+                let updated = await gateway.statusSnapshot(recentLimit: 20)
+                self.applySnapshot(updated)
+            }
+        }
+    }
+
+    func testDraftConnectivity(_ target: ConnectivityTestTarget) async -> UpstreamConnectivityResult {
+        if isDemoMode {
+            try? await Task.sleep(for: .milliseconds(250))
+            return UpstreamConnectivityResult(
+                upstreamType: target.upstreamType,
+                accountID: target.accountID,
+                isReachable: true,
+                statusCode: 200,
+                latencyMs: 88,
+                detail: "Connected (HTTP 200)"
+            )
+        }
+        return await gateway.testAccountConnectivity(target)
+    }
+
+    // MARK: - ChatGPT OAuth & Codex Import
+
+    func startChatGPTOAuthLogin() {
+        guard !isOAuthLoginInProgress else { return }
+        if isDemoMode {
+            showBanner("OAuth browser login is ready in live mode", isError: false, target: .providers)
+            return
+        }
+
+        isOAuthLoginInProgress = true
+        showBanner("Complete ChatGPT sign-in in your browser…", isError: false, target: .providers)
+
+        let gateway = self.gateway
+        oauthTask?.cancel()
+        oauthTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let session = try await gateway.beginChatGPTOAuthLogin()
+                self.activeOAuthSession = session
+                NSWorkspace.shared.open(session.authorizationURL)
+                let authenticated = try await session.waitForCompletion()
+                self.activeOAuthSession = nil
+                self.isOAuthLoginInProgress = false
+
+                let latestConfig = await gateway.currentConfig()
+                self.persistedConfig = latestConfig.persistedConfig
+                self.credentials = latestConfig.credentials
+                await gateway.refreshChatGPTQuotas(accountID: authenticated.account.id)
+                let updated = await gateway.statusSnapshot(recentLimit: 20)
+                self.applySnapshot(updated)
+                self.showBanner("Signed in as \(authenticated.account.displayName)", isError: false, target: .providers)
+            } catch ChatGPTOAuthError.cancelled {
+                self.activeOAuthSession = nil
+                self.isOAuthLoginInProgress = false
+                self.showBanner("OAuth sign-in cancelled", isError: false, target: .providers)
+            } catch {
+                self.activeOAuthSession = nil
+                self.isOAuthLoginInProgress = false
+                self.showBanner("OAuth failed: \(error.localizedDescription)", isError: true, target: .providers)
+            }
+        }
+    }
+
+    func cancelChatGPTOAuthLogin() {
+        let session = activeOAuthSession
+        activeOAuthSession = nil
+        oauthTask?.cancel()
+        oauthTask = nil
+        isOAuthLoginInProgress = false
+        Task {
+            await session?.cancel()
+        }
+    }
+
+    func importCodexAccount() {
+        if isDemoMode {
+            showBanner("Imported ChatGPT account from ~/.codex/auth.json", isError: false, target: .providers)
+            return
+        }
+
+        let gateway = self.gateway
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let imported = try await gateway.importCodexAuth()
+                let latestConfig = await gateway.currentConfig()
+                self.persistedConfig = latestConfig.persistedConfig
+                self.credentials = latestConfig.credentials
+                await gateway.refreshChatGPTQuotas(accountID: imported.account.id)
+                let updated = await gateway.statusSnapshot(recentLimit: 20)
+                self.applySnapshot(updated)
+                self.showBanner("Imported \(imported.account.displayName)", isError: false, target: .providers)
+            } catch CodexAuthImporterError.fileNotFound {
+                self.showBanner("No ~/.codex/auth.json found", isError: true, target: .providers)
+            } catch {
+                self.showBanner("Import failed: \(error.localizedDescription)", isError: true, target: .providers)
+            }
+        }
+    }
+
+    // MARK: - Routing Rules & Defaults
+
+    func saveRoutingRule(_ rule: ModelRoutingRule) {
+        var nextPersisted = persistedConfig
+        if let idx = nextPersisted.routingRules.firstIndex(where: { $0.id == rule.id }) {
+            nextPersisted.routingRules[idx] = rule
+        } else {
+            nextPersisted.routingRules.append(rule)
+        }
+        Task { [weak self] in
+            guard let self else { return }
+            _ = await self.commitConfiguration(
+                persisted: nextPersisted,
+                credentials: self.credentials,
+                successMessage: "Saved rule \(rule.pattern)",
+                target: .providers
+            )
+        }
+    }
+
+    func toggleRoutingRule(id: String) {
+        var nextPersisted = persistedConfig
+        if let idx = nextPersisted.routingRules.firstIndex(where: { $0.id == id }) {
+            nextPersisted.routingRules[idx].isEnabled.toggle()
+        }
+        Task { [weak self] in
+            guard let self else { return }
+            _ = await self.commitConfiguration(
+                persisted: nextPersisted,
+                credentials: self.credentials,
+                successMessage: nil,
+                target: .providers
+            )
+        }
+    }
+
+    func deleteRoutingRule(id: String) {
+        var nextPersisted = persistedConfig
+        nextPersisted.routingRules.removeAll { $0.id == id }
+        Task { [weak self] in
+            guard let self else { return }
+            _ = await self.commitConfiguration(
+                persisted: nextPersisted,
+                credentials: self.credentials,
+                successMessage: "Removed routing rule",
+                target: .providers
+            )
+        }
+    }
+
+    func moveRoutingRule(id: String, delta: Int) {
+        var nextPersisted = persistedConfig
+        guard let idx = nextPersisted.routingRules.firstIndex(where: { $0.id == id }) else { return }
+        let targetIndex = idx + delta
+        guard (0..<nextPersisted.routingRules.count).contains(targetIndex) else { return }
+        let rule = nextPersisted.routingRules.remove(at: idx)
+        nextPersisted.routingRules.insert(rule, at: targetIndex)
+        Task { [weak self] in
+            guard let self else { return }
+            _ = await self.commitConfiguration(
+                persisted: nextPersisted,
+                credentials: self.credentials,
+                successMessage: nil,
+                target: .providers
+            )
+        }
+    }
+
+    func updateDefaultUpstreams(_ defaults: ProtocolDefaultUpstreams) {
+        var nextPersisted = persistedConfig
+        nextPersisted.defaultUpstreams = defaults
+        Task { [weak self] in
+            guard let self else { return }
+            _ = await self.commitConfiguration(
+                persisted: nextPersisted,
+                credentials: self.credentials,
+                successMessage: nil,
+                target: .providers
+            )
+        }
+    }
+
+    // MARK: - General Settings & History
+
+    func applyGeneralSettings(
+        port: Int,
+        localAuthEnabled: Bool,
+        localBearerToken: String,
+        retentionDays: Int,
+        defaultProxyMode: UpstreamProxyMode,
+        upstreamProxyOverrides: [UpstreamType: UpstreamProxyMode]
+    ) async -> Bool {
+        guard (1...65_535).contains(port) else {
+            showBanner("Port must be between 1 and 65535", isError: true, target: .settings)
+            return false
+        }
+
+        let trimmedToken = localBearerToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        if localAuthEnabled && trimmedToken.isEmpty {
+            showBanner("Enter or generate a Bearer Token before enabling auth", isError: true, target: .settings)
+            return false
+        }
+
+        var nextPersisted = persistedConfig
+        nextPersisted.port = port
+        nextPersisted.localAuthEnabled = localAuthEnabled
+        nextPersisted.retentionDays = max(1, retentionDays)
+        nextPersisted.defaultProxyMode = defaultProxyMode
+        nextPersisted.upstreamProxyOverrides = upstreamProxyOverrides
+
+        var nextCredentials = credentials
+        nextCredentials.localBearerToken = trimmedToken.isEmpty ? nil : trimmedToken
+
+        isApplyingSettings = true
+        defer { isApplyingSettings = false }
+
+        return await commitConfiguration(
+            persisted: nextPersisted,
+            credentials: nextCredentials,
+            successMessage: "Settings saved",
+            target: .settings
+        )
+    }
+
+    func generateLocalBearerToken() -> String {
+        RelayTokenGenerator.generateLocalBearerToken()
+    }
+
+    func refreshLaunchAtLoginState() {
+        let state = LaunchAtLoginController.currentState()
+        launchAtLoginEnabled = state.isEnabled
+        isLaunchAtLoginSupported = state.isSupported
+        launchAtLoginNote = state.statusNote
+    }
+
+    func setLaunchAtLogin(_ enabled: Bool) {
+        let state = LaunchAtLoginController.setEnabled(enabled)
+        launchAtLoginEnabled = state.isEnabled
+        isLaunchAtLoginSupported = state.isSupported
+        launchAtLoginNote = state.statusNote
+    }
+
+    func clearAllHistory() {
+        if isDemoMode {
+            overviewSummary = .empty(for: selectedOverviewRange, generatedAt: panelNow)
+            logQueryResult = .empty
+            selectedLogRecordID = nil
+            snapshot = RelayStatusSnapshot(
+                isRunning: snapshot.isRunning,
+                host: snapshot.host,
+                port: snapshot.port,
+                version: snapshot.version,
+                generatedAt: Date(),
+                inFlightRequests: snapshot.inFlightRequests,
+                recentRequests: [],
+                todaySummary: .empty,
+                accountHealth: snapshot.accountHealth,
+                activeChatGPTAccountID: snapshot.activeChatGPTAccountID,
+                chatGPTQuotas: snapshot.chatGPTQuotas
+            )
+            showBanner("Cleared request history", isError: false, target: .settings)
+            return
+        }
+
+        let gateway = self.gateway
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await gateway.clearHistory()
+                let updated = await gateway.statusSnapshot(recentLimit: 20)
+                self.applySnapshot(updated)
+                self.refreshOverviewMetrics()
+                self.refreshRequestLogs()
+                self.showBanner("Cleared request history", isError: false, target: .settings)
+            } catch {
+                self.showBanner("Clear failed: \(error.localizedDescription)", isError: true, target: .settings)
+            }
         }
     }
 }

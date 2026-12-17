@@ -118,6 +118,20 @@ final class AccountHealthRegistry: @unchecked Sendable {
         onChange?()
     }
 
+    func syncConfiguration(
+        primaryAccountIDs: [UpstreamType: String],
+        validAccountIDs: [UpstreamType: Set<String>]
+    ) {
+        let onChange = state.withLock { state -> (@Sendable () -> Void)? in
+            state.primaryAccountIDs = primaryAccountIDs
+            state.cooldowns = state.cooldowns.filter { key, _ in
+                validAccountIDs[key.upstreamType]?.contains(key.accountID) == true
+            }
+            return state.onChange
+        }
+        onChange?()
+    }
+
     func isCoolingDown(upstreamType: UpstreamType, accountID: String, at now: Date? = nil) -> Bool {
         cooldownUntil(upstreamType: upstreamType, accountID: accountID, at: now) != nil
     }
