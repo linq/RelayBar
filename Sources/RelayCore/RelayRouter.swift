@@ -149,6 +149,29 @@ struct RelayRouter: Sendable {
         return .notFound
     }
 
+    func isResponsesWebSocketPath(uri: String) -> Bool {
+        let (path, _) = Self.splitPathAndQuery(uri)
+        let (_, strippedPath) = Self.stripExplicitPrefix(from: path)
+        return strippedPath == "/v1/responses"
+    }
+
+    func hasExplicitPrefix(uri: String) -> Bool {
+        let (path, _) = Self.splitPathAndQuery(uri)
+        let (explicitPrefix, _) = Self.stripExplicitPrefix(from: path)
+        return explicitPrefix != nil
+    }
+
+    static func queryParameter(_ name: String, in uri: String) -> String? {
+        guard let components = URLComponents(string: "http://relay.local" + uri),
+              let item = components.queryItems?.first(where: { $0.name == name }),
+              let value = item.value,
+              !value.isEmpty
+        else {
+            return nil
+        }
+        return value
+    }
+
     func isAnthropicEndpoint(uri: String) -> Bool {
         let (path, _) = Self.splitPathAndQuery(uri)
         let (explicitPrefix, strippedPath) = Self.stripExplicitPrefix(from: path)
@@ -391,7 +414,7 @@ struct RelayRouter: Sendable {
         }
     }
 
-    private func matchModelRule(for requestedModel: String?) -> ModelRoutingRule? {
+    func matchModelRule(for requestedModel: String?) -> ModelRoutingRule? {
         guard let requestedModel, !requestedModel.isEmpty else { return nil }
         for rule in config.routingRules where rule.isEnabled {
             if Self.patternMatches(rule.pattern, model: requestedModel) {
