@@ -31,6 +31,7 @@ final class StubWebSocketConnection: @unchecked Sendable {
     private let closeBox = OSAllocatedUnfairLock<(info: CloseInfo?, waiters: [CheckedContinuation<CloseInfo, Never>])>(
         initialState: (nil, [])
     )
+    private let closeSentBox = OSAllocatedUnfairLock<Bool>(initialState: false)
 
     init(request: StubRecordedRequest, channel: any Channel) {
         self.request = request
@@ -57,6 +58,7 @@ final class StubWebSocketConnection: @unchecked Sendable {
     }
 
     func sendClose(code: WebSocketErrorCode = .normalClosure, reason: String? = nil) async throws {
+        closeSentBox.withLock { $0 = true }
         try await channel.eventLoop.submit {
             var buffer = self.channel.allocator.buffer(capacity: 2 + (reason?.utf8.count ?? 0))
             buffer.write(webSocketErrorCode: code)
@@ -65,9 +67,21 @@ final class StubWebSocketConnection: @unchecked Sendable {
             }
             let frame = WebSocketFrame(fin: true, opcode: .connectionClose, data: buffer)
             self.channel.writeAndFlush(frame).whenComplete { _ in
-                self.channel.close(promise: nil)
+                _ = self.channel.eventLoop.scheduleTask(in: .milliseconds(200)) {
+                    if self.channel.isActive {
+                        self.channel.close(promise: nil)
+                    }
+                }
             }
         }.get()
+    }
+
+    fileprivate func markCloseFrameSentIfNeeded() -> Bool {
+        closeSentBox.withLock { sent in
+            if sent { return false }
+            sent = true
+            return true
+        }
     }
 
     func closeAbruptly() async throws {
@@ -390,15 +404,15 @@ private final class StubWebSocketChannelHandler: ChannelInboundHandler, @uncheck
             context.writeAndFlush(wrapOutboundOut(pong), promise: nil)
 
         case .connectionClose:
-            let closeCode: UInt16? = unmasked.readInteger(as: UInt16.self)
+            let closeCodeRaw: UInt16? = unmasked.readInteger(as: UInt16.self)
             let reasonBytes = unmasked.readBytes(length: unmasked.readableBytes) ?? []
             let reason = reasonBytes.isEmpty ? nil : String(decoding: reasonBytes, as: UTF8.self)
-            connection.markClosed(code: closeCode, reason: reason)
-            if !closedSent {
+            connection.markClosed(code: closeCodeRaw, reason: reason)
+            if !closedSent && connection.markCloseFrameSentIfNeeded() {
                 closedSent = true
                 var replyBuffer = context.channel.allocator.buffer(capacity: 2)
-                if let closeCode {
-                    replyBuffer.writeInteger(closeCode)
+                if let closeCodeRaw {
+                    replyBuffer.writeInteger(closeCodeRaw)
                 }
                 let closeFrame = WebSocketFrame(fin: true, opcode: .connectionClose, data: replyBuffer)
                 let channel = context.channel
@@ -406,6 +420,7 @@ private final class StubWebSocketChannelHandler: ChannelInboundHandler, @uncheck
                     channel.close(promise: nil)
                 }
             } else {
+                closedSent = true
                 context.close(promise: nil)
             }
 

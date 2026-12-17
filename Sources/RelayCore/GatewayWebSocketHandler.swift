@@ -704,6 +704,7 @@ final class GatewayWebSocketHandler: ChannelInboundHandler, @unchecked Sendable 
     private var upstreamReadTask: Task<Void, Never>?
     private var upstreamWriteTask: Task<Void, Never>?
     private var outgoingContinuation: AsyncStream<OutgoingUpstreamFrame>.Continuation?
+    private var pendingCloseDeadline: Scheduled<Void>?
 
     init(accepted: AcceptedWebSocketUpgrade, coordinator: WebSocketUpgradeCoordinator) {
         self.accepted = accepted
@@ -768,7 +769,7 @@ final class GatewayWebSocketHandler: ChannelInboundHandler, @unchecked Sendable 
                         break
                     }
                 } catch {
-                    let peerClose = upstream.peerCloseEvent
+                    let peerClose = await upstream.awaitPeerCloseEvent()
                     let alreadyClosed = self.state.withLock { state -> Bool in
                         if state.closed { return true }
                         state.closed = true
@@ -870,6 +871,8 @@ final class GatewayWebSocketHandler: ChannelInboundHandler, @unchecked Sendable 
                 explicitErrorMessage: "Client disconnected"
             )
 
+            pendingCloseDeadline?.cancel()
+            pendingCloseDeadline = nil
             outgoingContinuation?.finish()
             let urlCloseCode = closeCodeRaw.flatMap { URLSessionWebSocketTask.CloseCode(rawValue: Int($0)) } ?? .normalClosure
             accepted.upstream.close(code: urlCloseCode, reason: reasonData)
@@ -909,6 +912,8 @@ final class GatewayWebSocketHandler: ChannelInboundHandler, @unchecked Sendable 
             transportError: nil,
             explicitErrorMessage: "Client disconnected"
         )
+        pendingCloseDeadline?.cancel()
+        pendingCloseDeadline = nil
         outgoingContinuation?.finish()
         outgoingContinuation = nil
         if shouldCancelUpstream {
@@ -1094,15 +1099,30 @@ final class GatewayWebSocketHandler: ChannelInboundHandler, @unchecked Sendable 
     }
 
     private func sendCloseToClient(code: UInt16, reason: Data?, on channel: any Channel) {
-        channel.eventLoop.execute {
+        channel.eventLoop.execute { [weak self] in
             var buffer = channel.allocator.buffer(capacity: 2 + (reason?.count ?? 0))
             buffer.writeInteger(code)
             if let reason {
                 buffer.writeBytes(reason)
             }
             let frame = WebSocketFrame(fin: true, opcode: .connectionClose, data: buffer)
+            let handler = self
             channel.writeAndFlush(frame).whenComplete { _ in
-                channel.close(promise: nil)
+                // Allow the peer to complete the RFC 6455 close handshake cleanly;
+                // channelRead(.connectionClose) will close immediately on echo,
+                // otherwise this fallback closes the socket after 200ms.
+                guard let handler else {
+                    if channel.isActive {
+                        channel.close(promise: nil)
+                    }
+                    return
+                }
+                handler.pendingCloseDeadline?.cancel()
+                handler.pendingCloseDeadline = channel.eventLoop.scheduleTask(in: .milliseconds(200)) {
+                    if channel.isActive {
+                        channel.close(promise: nil)
+                    }
+                }
             }
         }
     }
