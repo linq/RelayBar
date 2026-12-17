@@ -1,13 +1,19 @@
 import AppKit
-import RelayCore
+import Foundation
 
 @main
 struct RelayBarMain {
     @MainActor
     static func main() {
+        let options = AppLaunchOptions.parse()
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
-        let delegate = RelayBarAppDelegate()
+
+        // Default nil follows macOS system appearance automatically;
+        // optional --appearance light|dark or RELAYBAR_APPEARANCE overrides for verification.
+        app.appearance = options.appearanceOverride?.nsAppearance
+
+        let delegate = RelayBarAppDelegate(options: options)
         app.delegate = delegate
         app.run()
     }
@@ -15,94 +21,99 @@ struct RelayBarMain {
 
 @MainActor
 final class RelayBarAppDelegate: NSObject, NSApplicationDelegate {
-    private var statusItem: NSStatusItem?
-    private let gateway = RelayGateway()
-    private var statusMenuItem: NSMenuItem?
-    private var toggleMenuItem: NSMenuItem?
+    private let options: AppLaunchOptions
+    private let viewModel: AppViewModel
+    private let mainWindowController: MainWindowController
+    private var panelController: VibrancyPanelController?
+    private var statusBarController: StatusBarController?
+
+    init(options: AppLaunchOptions = AppLaunchOptions.parse()) {
+        self.options = options
+        let viewModel = AppViewModel(options: options)
+        self.viewModel = viewModel
+        self.mainWindowController = MainWindowController(viewModel: viewModel)
+        super.init()
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        if let button = item.button {
-            let image = NSImage(
-                systemSymbolName: "bolt.horizontal",
-                accessibilityDescription: "RelayBar"
-            )
-            image?.isTemplate = true
-            button.image = image
-        }
-
-        let menu = NSMenu()
-
-        let statusLine = NSMenuItem(title: "Gateway: Starting...", action: nil, keyEquivalent: "")
-        statusLine.isEnabled = false
-        menu.addItem(statusLine)
-        self.statusMenuItem = statusLine
-
-        let toggleItem = NSMenuItem(
-            title: "Stop Gateway",
-            action: #selector(toggleGateway),
-            keyEquivalent: ""
+        let panelController = VibrancyPanelController(
+            viewModel: viewModel,
+            onOpenMainWindow: { [weak self] tab in
+                self?.mainWindowController.showWindow(selecting: tab)
+            },
+            onQuit: {
+                NSApplication.shared.terminate(nil)
+            }
         )
-        toggleItem.target = self
-        menu.addItem(toggleItem)
-        self.toggleMenuItem = toggleItem
+        self.panelController = panelController
 
-        menu.addItem(.separator())
-
-        let quitItem = NSMenuItem(
-            title: "Quit RelayBar",
-            action: #selector(quitApp),
-            keyEquivalent: "q"
+        let statusBarController = StatusBarController(
+            viewModel: viewModel,
+            panelController: panelController,
+            onOpenMainWindow: { [weak self] tab in
+                self?.mainWindowController.showWindow(selecting: tab)
+            },
+            onQuit: {
+                NSApplication.shared.terminate(nil)
+            }
         )
-        quitItem.target = self
-        menu.addItem(quitItem)
+        self.statusBarController = statusBarController
 
-        item.menu = menu
-        self.statusItem = item
-
-        Task {
-            await startGateway()
+        viewModel.onStatusChange = { [weak statusBarController] in
+            statusBarController?.updateStatusItemAppearance()
         }
-    }
 
-    func applicationWillTerminate(_ notification: Notification) {
-        let gateway = self.gateway
-        let semaphore = DispatchSemaphore(value: 0)
-        Task.detached {
-            try? await gateway.stop()
-            semaphore.signal()
+        if let iconSheetPath = options.exportIconSheetPath {
+            try? StatusBarIconRenderer.exportVerificationSheet(to: URL(fileURLWithPath: iconSheetPath))
+            NSApplication.shared.terminate(nil)
+            return
         }
-        _ = semaphore.wait(timeout: .now() + 2)
-    }
 
-    private func startGateway() async {
-        do {
-            let address = try await gateway.start()
-            statusMenuItem?.title = "Gateway: Running (\(address.host):\(address.port))"
-            toggleMenuItem?.title = "Stop Gateway"
-        } catch {
-            statusMenuItem?.title = "Gateway: Failed to start"
-            toggleMenuItem?.title = "Start Gateway"
+        if let snapshotsDir = options.exportSnapshotsDirectory {
+            try? SnapshotVerificationExporter.exportAll(to: URL(fileURLWithPath: snapshotsDir))
+            NSApplication.shared.terminate(nil)
+            return
         }
-    }
 
-    private func stopGateway() async {
-        try? await gateway.stop()
-        statusMenuItem?.title = "Gateway: Stopped"
-        toggleMenuItem?.title = "Start Gateway"
-    }
+        viewModel.boot()
 
-    @objc private func toggleGateway() {
-        Task {
-            if await gateway.isRunning {
-                await stopGateway()
-            } else {
-                await startGateway()
+        if options.openPanelOnLaunch {
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(350))
+                self?.statusBarController?.openPanelForVerification()
+                try? await Task.sleep(for: .milliseconds(350))
+                self?.logCaptureGeometry()
+            }
+        }
+
+        if options.openWindowOnLaunch {
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(350))
+                self?.mainWindowController.showWindow(selecting: .overview)
+                try? await Task.sleep(for: .milliseconds(250))
+                if let winID = self?.mainWindowController.windowNumberForCapture {
+                    print("RELAYBAR_WINDOW_ID=\(winID)")
+                    fflush(stdout)
+                }
             }
         }
     }
 
-    @objc private func quitApp() {
-        NSApplication.shared.terminate(nil)
+    private func logCaptureGeometry() {
+        let primaryHeight = NSScreen.screens.first?.frame.height ?? 900
+        if let frame = panelController?.panelFrame {
+            let cgY = primaryHeight - frame.maxY
+            print("RELAYBAR_PANEL_RECT=\(Int(frame.origin.x)),\(Int(cgY)),\(Int(frame.width)),\(Int(frame.height))")
+        }
+        if let button = statusBarController?.statusButton, let btnWin = button.window {
+            let screenRect = btnWin.convertToScreen(button.convert(button.bounds, to: nil))
+            let cgY = primaryHeight - screenRect.maxY
+            print("RELAYBAR_STATUS_RECT=\(Int(screenRect.origin.x)),\(Int(cgY)),\(Int(screenRect.width)),\(Int(screenRect.height))")
+        }
+        fflush(stdout)
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        viewModel.shutdownSynchronously()
     }
 }
