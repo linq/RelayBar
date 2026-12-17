@@ -2,6 +2,7 @@ import Foundation
 import NIOCore
 import NIOHTTP1
 import NIOPosix
+import NIOWebSocket
 
 public enum RelayGatewayError: Error, Sendable, Equatable {
     case alreadyRunning
@@ -21,6 +22,7 @@ public actor RelayGateway {
     private let quotaPoller: ChatGPTQuotaPoller
     private let observabilityHub: RelayObservabilityHub
     private var upstreamClientPool: UpstreamHTTPClientPool?
+    private var upstreamWebSocketPool: UpstreamWebSocketClientPool?
     private var eventLoopGroup: MultiThreadedEventLoopGroup?
     private var serverChannel: (any Channel)?
     private var currentBoundAddress: BoundAddress?
@@ -243,6 +245,7 @@ public actor RelayGateway {
         // Default configuration automatically inherits macOS system proxy settings.
         let sessionConfig = urlSessionConfiguration ?? URLSessionConfiguration.default
         let clientPool = UpstreamHTTPClientPool(baseConfiguration: sessionConfig)
+        let webSocketPool = UpstreamWebSocketClientPool(baseConfiguration: sessionConfig)
         let group = MultiThreadedEventLoopGroup(numberOfThreads: 2)
 
         let configBox = self.configBox
@@ -251,23 +254,77 @@ public actor RelayGateway {
         let tokenManager = self.tokenManager
         let clock = self.clock
         let observabilityHub = self.observabilityHub
+        let wsCoordinator = WebSocketUpgradeCoordinator(
+            configBox: configBox,
+            healthRegistry: healthRegistry,
+            quotaRegistry: quotaRegistry,
+            tokenManager: tokenManager,
+            clock: clock,
+            upstreamWebSocketPool: webSocketPool,
+            observabilityHub: observabilityHub
+        )
 
         let bootstrap = ServerBootstrap(group: group)
             .serverChannelOption(.backlog, value: 256)
             .serverChannelOption(.socketOption(.so_reuseaddr), value: 1)
             .childChannelInitializer { channel in
-                channel.pipeline.configureHTTPServerPipeline(withErrorHandling: true).flatMap {
-                    channel.pipeline.addHandler(
-                        GatewayHTTPHandler(
-                            configBox: configBox,
-                            healthRegistry: healthRegistry,
-                            quotaRegistry: quotaRegistry,
-                            tokenManager: tokenManager,
-                            clock: clock,
-                            upstreamClientPool: clientPool,
-                            observabilityHub: observabilityHub
+                let upgradeBox = WebSocketChannelUpgradeBox()
+                let httpHandler = GatewayHTTPHandler(
+                    configBox: configBox,
+                    healthRegistry: healthRegistry,
+                    quotaRegistry: quotaRegistry,
+                    tokenManager: tokenManager,
+                    clock: clock,
+                    upstreamClientPool: clientPool,
+                    observabilityHub: observabilityHub,
+                    webSocketUpgradeBox: upgradeBox
+                )
+
+                let upgrader = NIOWebSocketServerUpgrader(
+                    maxFrameSize: WebSocketUpgradeCoordinator.maxFrameSize,
+                    automaticErrorHandling: true,
+                    shouldUpgrade: { channel, head in
+                        let promise = channel.eventLoop.makePromise(of: HTTPHeaders?.self)
+                        promise.completeWithTask {
+                            guard let evaluation = await wsCoordinator.evaluateUpgrade(head: head) else {
+                                return nil
+                            }
+                            switch evaluation {
+                            case .success(let (accepted, responseHeaders)):
+                                upgradeBox.setAccepted(accepted)
+                                return responseHeaders
+                            case .failure(let rejection):
+                                upgradeBox.setRejection(rejection)
+                                return nil
+                            }
+                        }
+                        return promise.futureResult
+                    },
+                    upgradePipelineHandler: { channel, _ in
+                        guard let accepted = upgradeBox.takeAccepted() else {
+                            return channel.close()
+                        }
+                        let wsHandler = GatewayWebSocketHandler(
+                            accepted: accepted,
+                            coordinator: wsCoordinator
                         )
-                    )
+                        return channel.pipeline.addHandler(wsHandler)
+                    }
+                )
+
+                let upgradeConfig: NIOHTTPServerUpgradeSendableConfiguration = (
+                    upgraders: [upgrader],
+                    completionHandler: { context in
+                        context.pipeline.removeHandler(httpHandler, promise: nil)
+                    }
+                )
+
+                return channel.pipeline.configureHTTPServerPipeline(
+                    withPipeliningAssistance: true,
+                    withServerUpgrade: upgradeConfig,
+                    withErrorHandling: true
+                ).flatMap {
+                    channel.pipeline.addHandler(httpHandler)
                 }
             }
             .childChannelOption(.socketOption(.so_reuseaddr), value: 1)
@@ -280,6 +337,7 @@ public actor RelayGateway {
             }
 
             self.upstreamClientPool = clientPool
+            self.upstreamWebSocketPool = webSocketPool
             self.eventLoopGroup = group
             self.serverChannel = channel
             let address = BoundAddress(host: currentConfig.host, port: port)
@@ -298,6 +356,7 @@ public actor RelayGateway {
             let store = observabilityHub.detachStore()
             store?.close()
             clientPool.invalidateAndCancel()
+            webSocketPool.invalidateAndCancel()
             try? await group.shutdownGracefully()
             throw error
         }
@@ -309,16 +368,19 @@ public actor RelayGateway {
         dailyPruneTask = nil
 
         let clientPool = upstreamClientPool
+        let webSocketPool = upstreamWebSocketPool
         let channel = serverChannel
         let group = eventLoopGroup
 
         upstreamClientPool = nil
+        upstreamWebSocketPool = nil
         serverChannel = nil
         eventLoopGroup = nil
         currentBoundAddress = nil
         observabilityHub.setRunning(false, boundAddress: nil)
 
         clientPool?.invalidateAndCancel()
+        webSocketPool?.invalidateAndCancel()
         if let channel {
             try await channel.close().get()
         }

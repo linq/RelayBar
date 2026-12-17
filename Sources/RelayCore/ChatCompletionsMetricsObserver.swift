@@ -9,6 +9,11 @@ struct ExtractedTokenUsage: Sendable {
     var cacheReadTokens: Int?
 }
 
+enum ResponsesWebSocketEventOutcome: Sendable {
+    case ongoing
+    case completed(statusCode: Int, explicitErrorMessage: String?)
+}
+
 final class RequestMetricsObserver: @unchecked Sendable {
     private static let maxNonStreamBodyBytes = 4 * 1024 * 1024
     private static let maxErrorBodyBytes = 4 * 1024
@@ -77,6 +82,99 @@ final class RequestMetricsObserver: @unchecked Sendable {
                 if remaining > 0 {
                     state.nonStreamBodyBuffer.append(chunk.prefix(remaining))
                 }
+            }
+        }
+    }
+
+    func consumeResponsesWebSocketEvent(_ json: [String: Any], at now: Date) -> ResponsesWebSocketEventOutcome {
+        let streamErr = Self.extractMidStreamErrorMessage(from: json)
+        let responseDict = json["response"] as? [String: Any]
+        let parsedModel: String? = {
+            if let model = responseDict?["model"] as? String, !model.isEmpty {
+                return model
+            }
+            if let model = json["model"] as? String, !model.isEmpty {
+                return model
+            }
+            return nil
+        }()
+
+        var extractedUsage = ExtractedTokenUsage()
+        if let responseDict {
+            Self.extractResponsesUsage(from: responseDict, into: &extractedUsage)
+        }
+        Self.extractResponsesUsage(from: json, into: &extractedUsage)
+
+        let isTextDelta = Self.hasEffectiveResponsesTextDelta(in: json)
+        let eventType = (json["type"] as? String)?.lowercased()
+        let responseFailed: Bool = {
+            guard let responseDict else { return false }
+            let status = (responseDict["status"] as? String)?.lowercased()
+            return status == "failed" || responseDict["error"] != nil
+        }()
+        let eventErrCode = Self.extractEventErrorStatusCode(from: json)
+
+        let usageSnapshot = extractedUsage
+        return state.withLock { state in
+            if let streamErr {
+                state.streamErrorMessage = streamErr
+            }
+            if let parsedModel {
+                state.mappedModel = parsedModel
+            }
+            if let input = usageSnapshot.inputTokens {
+                state.usage.inputTokens = input
+            }
+            if let output = usageSnapshot.outputTokens {
+                state.usage.outputTokens = output
+            }
+            if let cached = usageSnapshot.cachedTokens {
+                state.usage.cachedTokens = cached
+            }
+            if let cacheCreation = usageSnapshot.cacheCreationTokens {
+                state.usage.cacheCreationTokens = cacheCreation
+            }
+            if let cacheRead = usageSnapshot.cacheReadTokens {
+                state.usage.cacheReadTokens = cacheRead
+            }
+
+            if state.firstTokenAt == nil, isTextDelta {
+                state.firstTokenAt = now
+            }
+
+            guard let eventType else {
+                return .ongoing
+            }
+
+            switch eventType {
+            case "response.completed":
+                if responseFailed {
+                    let errCode = eventErrCode ?? 500
+                    let errMsg = state.streamErrorMessage ?? "Upstream response failed"
+                    state.statusCode = errCode
+                    return .completed(statusCode: errCode, explicitErrorMessage: errMsg)
+                }
+                state.statusCode = 200
+                return .completed(statusCode: 200, explicitErrorMessage: nil)
+
+            case "response.incomplete":
+                state.statusCode = 200
+                return .completed(statusCode: 200, explicitErrorMessage: nil)
+
+            case "response.failed":
+                let errCode = eventErrCode ?? 500
+                let errMsg = state.streamErrorMessage ?? "Upstream response failed"
+                state.statusCode = errCode
+                return .completed(statusCode: errCode, explicitErrorMessage: errMsg)
+
+            case "error":
+                let errCode = eventErrCode ?? 500
+                let errMsg = state.streamErrorMessage ?? "Upstream WebSocket error"
+                state.statusCode = errCode
+                return .completed(statusCode: errCode, explicitErrorMessage: errMsg)
+
+            default:
+                return .ongoing
             }
         }
     }
@@ -421,6 +519,26 @@ final class RequestMetricsObserver: @unchecked Sendable {
                 return type
             }
             return "Upstream stream error"
+        }
+        return nil
+    }
+
+    private static func extractEventErrorStatusCode(from json: [String: Any]) -> Int? {
+        if let status = intValue(json["status"]), (400..<600).contains(status) {
+            return status
+        }
+        if let errDict = json["error"] as? [String: Any],
+           let status = intValue(errDict["status"]),
+           (400..<600).contains(status)
+        {
+            return status
+        }
+        if let responseDict = json["response"] as? [String: Any],
+           let errDict = responseDict["error"] as? [String: Any],
+           let status = intValue(errDict["status"]),
+           (400..<600).contains(status)
+        {
+            return status
         }
         return nil
     }
