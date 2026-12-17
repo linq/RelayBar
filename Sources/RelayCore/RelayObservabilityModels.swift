@@ -222,6 +222,8 @@ public struct RelayStatusSnapshot: Sendable, Codable, Equatable {
     public let recentRequests: [RequestMetricRecord]
     public let todaySummary: TodayMetricsSummary
     public let accountHealth: [AccountHealthSnapshot]
+    public let activeChatGPTAccountID: String?
+    public let chatGPTQuotas: [ChatGPTAccountQuotaSnapshot]
 
     enum CodingKeys: String, CodingKey {
         case isRunning = "is_running"
@@ -233,6 +235,8 @@ public struct RelayStatusSnapshot: Sendable, Codable, Equatable {
         case recentRequests = "recent_requests"
         case todaySummary = "today_summary"
         case accountHealth = "account_health"
+        case activeChatGPTAccountID = "active_chatgpt_account_id"
+        case chatGPTQuotas = "chatgpt_quotas"
     }
 
     public init(
@@ -244,7 +248,9 @@ public struct RelayStatusSnapshot: Sendable, Codable, Equatable {
         inFlightRequests: [InFlightRequestSnapshot],
         recentRequests: [RequestMetricRecord],
         todaySummary: TodayMetricsSummary,
-        accountHealth: [AccountHealthSnapshot] = []
+        accountHealth: [AccountHealthSnapshot] = [],
+        activeChatGPTAccountID: String? = nil,
+        chatGPTQuotas: [ChatGPTAccountQuotaSnapshot] = []
     ) {
         self.isRunning = isRunning
         self.host = host
@@ -255,6 +261,8 @@ public struct RelayStatusSnapshot: Sendable, Codable, Equatable {
         self.recentRequests = recentRequests
         self.todaySummary = todaySummary
         self.accountHealth = accountHealth
+        self.activeChatGPTAccountID = activeChatGPTAccountID
+        self.chatGPTQuotas = chatGPTQuotas
     }
 
     public init(from decoder: any Decoder) throws {
@@ -268,5 +276,7 @@ public struct RelayStatusSnapshot: Sendable, Codable, Equatable {
         self.recentRequests = try container.decode([RequestMetricRecord].self, forKey: .recentRequests)
         self.todaySummary = try container.decode(TodayMetricsSummary.self, forKey: .todaySummary)
         self.accountHealth = try container.decodeIfPresent([AccountHealthSnapshot].self, forKey: .accountHealth) ?? []
+        self.activeChatGPTAccountID = try container.decodeIfPresent(String.self, forKey: .activeChatGPTAccountID)
+        self.chatGPTQuotas = try container.decodeIfPresent([ChatGPTAccountQuotaSnapshot].self, forKey: .chatGPTQuotas) ?? []
     }
 }

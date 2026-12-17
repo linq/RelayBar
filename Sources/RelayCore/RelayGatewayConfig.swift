@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 public enum ProxyScheme: String, Sendable, Equatable, Hashable, Codable {
     case http
@@ -99,10 +100,14 @@ public struct BailianAccountConfig: Sendable, Equatable, Codable, Identifiable {
 }
 
 public struct ChatGPTAccountConfig: Sendable, Equatable, Codable, Identifiable {
+    public static let defaultBaseURL = URL(string: "https://chatgpt.com/backend-api/codex")!
+
     public var id: String
     public var displayName: String
     public var email: String?
+    public var planType: String?
     public var baseURL: URL
+    public var usageURL: URL?
     public var isEnabled: Bool
     public var models: [String]
     public var proxyOverride: UpstreamProxyMode?
@@ -111,7 +116,9 @@ public struct ChatGPTAccountConfig: Sendable, Equatable, Codable, Identifiable {
         id: String,
         displayName: String = "",
         email: String? = nil,
-        baseURL: URL = URL(string: "https://chatgpt.com/backend-api/codex")!,
+        planType: String? = nil,
+        baseURL: URL = ChatGPTAccountConfig.defaultBaseURL,
+        usageURL: URL? = nil,
         isEnabled: Bool = true,
         models: [String] = [],
         proxyOverride: UpstreamProxyMode? = nil
@@ -119,7 +126,9 @@ public struct ChatGPTAccountConfig: Sendable, Equatable, Codable, Identifiable {
         self.id = id
         self.displayName = displayName.isEmpty ? id : displayName
         self.email = email
+        self.planType = planType
         self.baseURL = baseURL
+        self.usageURL = usageURL
         self.isEnabled = isEnabled
         self.models = models
         self.proxyOverride = proxyOverride
@@ -296,6 +305,8 @@ public struct RelayGatewayConfig: Sendable, Equatable {
     public var defaultUpstreams: ProtocolDefaultUpstreams
     public var routingRules: [ModelRoutingRule]
     public var credentials: RelayCredentials
+    public var chatGPTOAuth: ChatGPTOAuthConfiguration
+    public var chatGPTQuotaPollInterval: TimeInterval
     public var dataDirectory: URL
     public var retentionDays: Int
     public var version: String
@@ -305,6 +316,8 @@ public struct RelayGatewayConfig: Sendable, Equatable {
         port: Int = 8787,
         localBearerToken: String? = nil,
         openAIUpstream: OpenAIUpstreamConfig? = nil,
+        chatGPTOAuth: ChatGPTOAuthConfiguration = .default,
+        chatGPTQuotaPollInterval: TimeInterval = 180,
         dataDirectory: URL = RelayGatewayConfig.defaultDataDirectory,
         retentionDays: Int = 90,
         version: String = RelayCoreVersion.current
@@ -337,6 +350,8 @@ public struct RelayGatewayConfig: Sendable, Equatable {
         self.upstreamProxyOverrides = [:]
         self.defaultUpstreams = ProtocolDefaultUpstreams()
         self.routingRules = []
+        self.chatGPTOAuth = chatGPTOAuth
+        self.chatGPTQuotaPollInterval = max(0.01, chatGPTQuotaPollInterval)
         self.dataDirectory = dataDirectory
         self.retentionDays = max(1, retentionDays)
         self.version = version
@@ -345,6 +360,8 @@ public struct RelayGatewayConfig: Sendable, Equatable {
     public init(
         persisted: RelayPersistedConfig,
         credentials: RelayCredentials = RelayCredentials(),
+        chatGPTOAuth: ChatGPTOAuthConfiguration = .default,
+        chatGPTQuotaPollInterval: TimeInterval = 180,
         dataDirectory: URL = RelayGatewayConfig.defaultDataDirectory,
         version: String = RelayCoreVersion.current
     ) {
@@ -361,9 +378,28 @@ public struct RelayGatewayConfig: Sendable, Equatable {
         self.defaultUpstreams = persisted.defaultUpstreams
         self.routingRules = persisted.routingRules
         self.credentials = credentials
+        self.chatGPTOAuth = chatGPTOAuth
+        self.chatGPTQuotaPollInterval = max(0.01, chatGPTQuotaPollInterval)
         self.dataDirectory = dataDirectory
         self.retentionDays = max(1, persisted.retentionDays)
         self.version = version
+    }
+
+    public var persistedConfig: RelayPersistedConfig {
+        RelayPersistedConfig(
+            host: host,
+            port: port,
+            localAuthEnabled: localAuthEnabled,
+            retentionDays: retentionDays,
+            defaultProxyMode: defaultProxyMode,
+            upstreamProxyOverrides: upstreamProxyOverrides,
+            openAIAccounts: openAIAccounts,
+            bailianAccounts: bailianAccounts,
+            chatGPTAccounts: chatGPTAccounts,
+            primaryAccountIDs: primaryAccountIDs,
+            defaultUpstreams: defaultUpstreams,
+            routingRules: routingRules
+        )
     }
 
     public static var defaultDataDirectory: URL {
@@ -386,5 +422,22 @@ public struct BoundAddress: Sendable, Equatable {
 
     public var baseURL: URL {
         URL(string: "http://\(host):\(port)")!
+    }
+}
+
+final class LiveGatewayConfigBox: @unchecked Sendable {
+    private let lock: OSAllocatedUnfairLock<RelayGatewayConfig>
+
+    init(_ config: RelayGatewayConfig) {
+        self.lock = OSAllocatedUnfairLock(initialState: config)
+    }
+
+    var current: RelayGatewayConfig {
+        lock.withLock { $0 }
+    }
+
+    @discardableResult
+    func update<T: Sendable>(_ body: @Sendable (inout RelayGatewayConfig) -> T) -> T {
+        lock.withLock { body(&$0) }
     }
 }

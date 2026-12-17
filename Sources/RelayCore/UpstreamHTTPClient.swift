@@ -77,6 +77,10 @@ final class UpstreamHTTPClientPool: @unchecked Sendable {
         self.baseConfiguration = (baseConfiguration.copy() as? URLSessionConfiguration) ?? URLSessionConfiguration.default
     }
 
+    func sessionConfiguration(for proxyMode: UpstreamProxyMode) -> URLSessionConfiguration {
+        Self.makeSessionConfiguration(base: baseConfiguration, proxyMode: proxyMode)
+    }
+
     func client(for proxyMode: UpstreamProxyMode) -> UpstreamHTTPClient {
         clientsByMode.withLock { map in
             if let existing = map[proxyMode] {

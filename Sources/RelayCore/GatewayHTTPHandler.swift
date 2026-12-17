@@ -13,12 +13,21 @@ final class GatewayHTTPHandler: ChannelInboundHandler, @unchecked Sendable {
     typealias InboundIn = HTTPServerRequestPart
     typealias OutboundOut = HTTPServerResponsePart
 
-    private let config: RelayGatewayConfig
-    private let router: RelayRouter
+    private let configBox: LiveGatewayConfigBox
     private let healthRegistry: AccountHealthRegistry
+    private let quotaRegistry: ChatGPTQuotaRegistry
+    private let tokenManager: ChatGPTTokenManager
     private let clock: any RelayClock
     private let upstreamClientPool: UpstreamHTTPClientPool
     private let observabilityHub: RelayObservabilityHub
+
+    private var config: RelayGatewayConfig {
+        configBox.current
+    }
+
+    private func makeRouter() -> RelayRouter {
+        RelayRouter(config: configBox.current, healthRegistry: healthRegistry)
+    }
 
     private static let maxBufferedErrorBodyBytes = 256 * 1024
 
@@ -77,15 +86,18 @@ final class GatewayHTTPHandler: ChannelInboundHandler, @unchecked Sendable {
     ]
 
     init(
-        config: RelayGatewayConfig,
+        configBox: LiveGatewayConfigBox,
         healthRegistry: AccountHealthRegistry,
+        quotaRegistry: ChatGPTQuotaRegistry,
+        tokenManager: ChatGPTTokenManager,
         clock: any RelayClock,
         upstreamClientPool: UpstreamHTTPClientPool,
         observabilityHub: RelayObservabilityHub
     ) {
-        self.config = config
+        self.configBox = configBox
         self.healthRegistry = healthRegistry
-        self.router = RelayRouter(config: config, healthRegistry: healthRegistry)
+        self.quotaRegistry = quotaRegistry
+        self.tokenManager = tokenManager
         self.clock = clock
         self.upstreamClientPool = upstreamClientPool
         self.observabilityHub = observabilityHub
@@ -133,10 +145,12 @@ final class GatewayHTTPHandler: ChannelInboundHandler, @unchecked Sendable {
     }
 
     private func handleRequest(head: HTTPRequestHead, body: Data, channel: any Channel) {
+        let router = makeRouter()
+        let currentConfig = router.config
         let endpoint = router.classifyEndpoint(method: head.method, uri: head.uri)
 
         if case .health = endpoint {
-            let payload = HealthResponse(status: "ok", version: config.version)
+            let payload = HealthResponse(status: "ok", version: currentConfig.version)
             let data = (try? JSONEncoder().encode(payload)) ?? Data("{\"status\":\"ok\"}".utf8)
             Self.writeSimpleResponse(
                 channel: channel,
@@ -148,9 +162,9 @@ final class GatewayHTTPHandler: ChannelInboundHandler, @unchecked Sendable {
             return
         }
 
-        if config.localAuthEnabled {
+        if currentConfig.localAuthEnabled {
             let allowAPIKeyHeader = router.isAnthropicEndpoint(uri: head.uri)
-            guard let expectedToken = config.localBearerToken,
+            guard let expectedToken = currentConfig.localBearerToken,
                   !expectedToken.isEmpty,
                   Self.isAuthorized(
                       headers: head.headers,
@@ -229,6 +243,7 @@ final class GatewayHTTPHandler: ChannelInboundHandler, @unchecked Sendable {
         let inspected = RequestBodyInspector.inspect(body: body)
         let requestID = UUID().uuidString
         let startedAt = clock.now
+        let router = makeRouter()
 
         let resolution = router.resolveInference(
             uri: head.uri,
@@ -417,23 +432,125 @@ final class GatewayHTTPHandler: ChannelInboundHandler, @unchecked Sendable {
         dispatchAttempt(candidateIndex: 0, context: context)
     }
 
-    private func dispatchAttempt(candidateIndex: Int, context: AttemptContext) {
+    private func dispatchAttempt(
+        candidateIndex: Int,
+        context: AttemptContext,
+        hasRefreshedCurrentCandidate: Bool = false,
+        refreshedCredential: ChatGPTOAuthCredential? = nil
+    ) {
         let isStillActive = activeRequests.withLock { $0[context.requestID] != nil }
         guard isStillActive, context.channel.isActive else { return }
 
-        let target = context.route.candidates[candidateIndex]
-        if candidateIndex > 0 {
-            context.observer?.updateAccountID(target.accountID)
-            observabilityHub.updateInFlightAccount(requestID: context.requestID, accountID: target.accountID)
+        let baseTarget = context.route.candidates[candidateIndex]
+        if candidateIndex > 0 && !hasRefreshedCurrentCandidate {
+            context.observer?.updateAccountID(baseTarget.accountID)
+            observabilityHub.updateInFlightAccount(requestID: context.requestID, accountID: baseTarget.accountID)
         }
 
-        guard let targetURL = Self.resolveUpstreamURL(baseURL: target.baseURL, uri: target.forwardedURI) else {
+        if baseTarget.upstreamType == .chatGPT {
+            if let refreshedCredential {
+                let updatedTarget = Self.target(baseTarget, with: refreshedCredential)
+                executeStreamAttempt(
+                    candidateIndex: candidateIndex,
+                    target: updatedTarget,
+                    usedChatGPTAccessToken: refreshedCredential.accessToken,
+                    hasRefreshedCurrentCandidate: hasRefreshedCurrentCandidate,
+                    context: context
+                )
+                return
+            }
+
+            let sessionConfig = upstreamClientPool.sessionConfiguration(for: baseTarget.proxyMode)
+            Task { [self] in
+                do {
+                    let credential = try await tokenManager.validCredential(
+                        for: baseTarget.accountID,
+                        sessionConfiguration: sessionConfig
+                    )
+                    let stillActive = activeRequests.withLock { $0[context.requestID] != nil }
+                    guard stillActive, context.channel.isActive else { return }
+                    let updatedTarget = Self.target(baseTarget, with: credential)
+                    executeStreamAttempt(
+                        candidateIndex: candidateIndex,
+                        target: updatedTarget,
+                        usedChatGPTAccessToken: credential.accessToken,
+                        hasRefreshedCurrentCandidate: hasRefreshedCurrentCandidate,
+                        context: context
+                    )
+                } catch {
+                    let completedAt = clock.now
+                    let errorMessage = "ChatGPT token refresh failed: \(error)"
+                    let bodyData = Data("{\"error\":{\"type\":\"unauthorized\",\"message\":\"ChatGPT authentication expired and refresh failed\"}}".utf8)
+                    healthRegistry.recordCooldown(
+                        upstreamType: baseTarget.upstreamType,
+                        accountID: baseTarget.accountID,
+                        until: completedAt.addingTimeInterval(FailoverClassifier.defaultCooldownSeconds),
+                        reason: FailoverReason.unauthorized.rawValue,
+                        statusCode: 401,
+                        headers: [("Content-Type", "application/json")],
+                        body: bodyData,
+                        at: completedAt
+                    )
+
+                    if let nextIndex = findNextHealthyCandidateIndex(
+                        after: candidateIndex,
+                        in: context.route.candidates,
+                        at: completedAt
+                    ) {
+                        let stillActive = activeRequests.withLock { $0[context.requestID] != nil }
+                        if stillActive && context.channel.isActive {
+                            dispatchAttempt(candidateIndex: nextIndex, context: context)
+                            return
+                        }
+                    }
+
+                    activeRequests.withLock { _ = $0.removeValue(forKey: context.requestID) }
+                    if let record = context.observer?.finalizeIfNeeded(
+                        completedAt: completedAt,
+                        fallbackStatusCode: 401,
+                        explicitErrorMessage: errorMessage,
+                        knownSecrets: configuredSecrets()
+                    ) {
+                        observabilityHub.completeRequest(record)
+                    }
+                    Self.writeJSONError(
+                        channel: context.channel,
+                        status: .unauthorized,
+                        type: "unauthorized",
+                        message: "ChatGPT authentication expired and refresh failed",
+                        keepAlive: context.keepAlive
+                    )
+                }
+            }
+            return
+        }
+
+        executeStreamAttempt(
+            candidateIndex: candidateIndex,
+            target: baseTarget,
+            usedChatGPTAccessToken: nil,
+            hasRefreshedCurrentCandidate: hasRefreshedCurrentCandidate,
+            context: context
+        )
+    }
+
+    private func executeStreamAttempt(
+        candidateIndex: Int,
+        target: ResolvedUpstreamTarget,
+        usedChatGPTAccessToken: String?,
+        hasRefreshedCurrentCandidate: Bool,
+        context: AttemptContext
+    ) {
+        let isStillActive = activeRequests.withLock { $0[context.requestID] != nil }
+        guard isStillActive, context.channel.isActive else { return }
+
+        guard let targetURL = Self.resolveUpstreamURL(for: target) else {
             activeRequests.withLock { _ = $0.removeValue(forKey: context.requestID) }
             if let record = context.observer?.finalizeIfNeeded(
                 completedAt: clock.now,
                 fallbackStatusCode: 502,
                 explicitErrorMessage: "Invalid upstream URL",
-                knownSecrets: context.knownSecrets
+                knownSecrets: configuredSecrets()
             ) {
                 observabilityHub.completeRequest(record)
             }
@@ -460,6 +577,16 @@ final class GatewayHTTPHandler: ChannelInboundHandler, @unchecked Sendable {
             request: upstreamRequest,
             onHead: { [self] httpResponse in
                 let rawHeaders = Self.extractHeaders(from: httpResponse)
+                if target.upstreamType == .chatGPT {
+                    let quotaUpdate = ChatGPTQuotaParser.parseResponseHeaders(rawHeaders, now: clock.now)
+                    quotaRegistry.applyUpdate(
+                        accountID: target.accountID,
+                        update: quotaUpdate,
+                        source: .responseHeaders,
+                        refreshedAt: clock.now,
+                        markActive: httpResponse.statusCode < 400
+                    )
+                }
                 if httpResponse.statusCode < 400 {
                     attemptState.withLock { $0.headCommitted = true }
                     healthRegistry.recordSuccess(upstreamType: target.upstreamType, accountID: target.accountID)
@@ -498,7 +625,7 @@ final class GatewayHTTPHandler: ChannelInboundHandler, @unchecked Sendable {
                     }
                 } else {
                     // Hold back 4xx/5xx responses before first byte so retryable failures
-                    // can cool down this account and seamlessly fail over to the next candidate.
+                    // can refresh tokens or cool down this account and seamlessly fail over.
                     attemptState.withLock { state in
                         state.bufferedErrorResponse = httpResponse
                         state.bufferedErrorHeaders = rawHeaders
@@ -547,7 +674,7 @@ final class GatewayHTTPHandler: ChannelInboundHandler, @unchecked Sendable {
                         completedAt: completedAt,
                         fallbackStatusCode: errorStatus.map { Int($0.code) },
                         transportError: error,
-                        knownSecrets: context.knownSecrets
+                        knownSecrets: configuredSecrets()
                     ) {
                         observabilityHub.completeRequest(record)
                     }
@@ -568,65 +695,56 @@ final class GatewayHTTPHandler: ChannelInboundHandler, @unchecked Sendable {
                     return
                 }
 
-                // 2. Complete non-2xx/3xx error buffered before first byte: evaluate failover.
+                // 2. Complete non-2xx/3xx error buffered before first byte:
+                //    For ChatGPT 401, attempt a single-flight OAuth token refresh and retry this
+                //    candidate once before falling back to cooldown & same-provider failover.
                 if error == nil, let httpResponse = snapshot.bufferedErrorResponse {
-                    let decision = FailoverClassifier.classify(
-                        statusCode: httpResponse.statusCode,
-                        headers: snapshot.bufferedErrorHeaders,
-                        body: snapshot.bufferedErrorBody,
-                        now: completedAt
-                    )
-
-                    if case .failover(let reason, let cooldownUntil) = decision {
-                        healthRegistry.recordCooldown(
-                            upstreamType: target.upstreamType,
-                            accountID: target.accountID,
-                            until: cooldownUntil,
-                            reason: reason.rawValue,
-                            statusCode: httpResponse.statusCode,
-                            headers: snapshot.bufferedErrorHeaders,
-                            body: snapshot.bufferedErrorBody,
-                            at: completedAt
-                        )
-
-                        if let nextIndex = findNextHealthyCandidateIndex(
-                            after: candidateIndex,
-                            in: context.route.candidates,
-                            at: completedAt
-                        ) {
-                            let stillActive = activeRequests.withLock { $0[context.requestID] != nil }
-                            if stillActive && context.channel.isActive {
-                                dispatchAttempt(candidateIndex: nextIndex, context: context)
-                                return
+                    if target.upstreamType == .chatGPT,
+                       httpResponse.statusCode == 401,
+                       !hasRefreshedCurrentCandidate,
+                       let failedToken = usedChatGPTAccessToken
+                    {
+                        let sessionConfig = upstreamClientPool.sessionConfiguration(for: target.proxyMode)
+                        let headers = snapshot.bufferedErrorHeaders
+                        let body = snapshot.bufferedErrorBody
+                        Task { [self] in
+                            do {
+                                let refreshed = try await tokenManager.refreshAfterUnauthorized(
+                                    for: target.accountID,
+                                    failedAccessToken: failedToken,
+                                    sessionConfiguration: sessionConfig
+                                )
+                                let stillActive = activeRequests.withLock { $0[context.requestID] != nil }
+                                guard stillActive, context.channel.isActive else { return }
+                                dispatchAttempt(
+                                    candidateIndex: candidateIndex,
+                                    context: context,
+                                    hasRefreshedCurrentCandidate: true,
+                                    refreshedCredential: refreshed
+                                )
+                            } catch {
+                                handleBufferedUpstreamError(
+                                    httpResponse: httpResponse,
+                                    headers: headers,
+                                    body: body,
+                                    candidateIndex: candidateIndex,
+                                    target: target,
+                                    completedAt: clock.now,
+                                    context: context
+                                )
                             }
                         }
+                        return
                     }
 
-                    // Either non-retryable HTTP error or all same-provider candidates exhausted:
-                    // complete metrics first, then flush this buffered upstream error to the client.
-                    activeRequests.withLock { _ = $0.removeValue(forKey: context.requestID) }
-
-                    context.observer?.recordHead(
-                        statusCode: httpResponse.statusCode,
-                        contentType: httpResponse.value(forHTTPHeaderField: "Content-Type")
-                    )
-                    if !snapshot.bufferedErrorBody.isEmpty {
-                        context.observer?.consumeChunk(snapshot.bufferedErrorBody, at: completedAt)
-                    }
-                    if let record = context.observer?.finalizeIfNeeded(
-                        completedAt: completedAt,
-                        fallbackStatusCode: httpResponse.statusCode,
-                        knownSecrets: context.knownSecrets
-                    ) {
-                        observabilityHub.completeRequest(record)
-                    }
-
-                    Self.writeBufferedUpstreamResponse(
-                        channel: context.channel,
-                        statusCode: httpResponse.statusCode,
+                    handleBufferedUpstreamError(
+                        httpResponse: httpResponse,
                         headers: snapshot.bufferedErrorHeaders,
                         body: snapshot.bufferedErrorBody,
-                        keepAlive: context.keepAlive
+                        candidateIndex: candidateIndex,
+                        target: target,
+                        completedAt: completedAt,
+                        context: context
                     )
                     return
                 }
@@ -646,7 +764,7 @@ final class GatewayHTTPHandler: ChannelInboundHandler, @unchecked Sendable {
                     fallbackStatusCode: Int(errorStatus.code),
                     transportError: error,
                     explicitErrorMessage: error == nil ? "Empty upstream response" : nil,
-                    knownSecrets: context.knownSecrets
+                    knownSecrets: configuredSecrets()
                 ) {
                     observabilityHub.completeRequest(record)
                 }
@@ -668,6 +786,94 @@ final class GatewayHTTPHandler: ChannelInboundHandler, @unchecked Sendable {
                 requests[context.requestID] = active
             }
         }
+    }
+
+    private func handleBufferedUpstreamError(
+        httpResponse: HTTPURLResponse,
+        headers: [(String, String)],
+        body: Data,
+        candidateIndex: Int,
+        target: ResolvedUpstreamTarget,
+        completedAt: Date,
+        context: AttemptContext
+    ) {
+        let decision = FailoverClassifier.classify(
+            statusCode: httpResponse.statusCode,
+            headers: headers,
+            body: body,
+            now: completedAt
+        )
+
+        if case .failover(let reason, let cooldownUntil) = decision {
+            healthRegistry.recordCooldown(
+                upstreamType: target.upstreamType,
+                accountID: target.accountID,
+                until: cooldownUntil,
+                reason: reason.rawValue,
+                statusCode: httpResponse.statusCode,
+                headers: headers,
+                body: body,
+                at: completedAt
+            )
+
+            if let nextIndex = findNextHealthyCandidateIndex(
+                after: candidateIndex,
+                in: context.route.candidates,
+                at: completedAt
+            ) {
+                let stillActive = activeRequests.withLock { $0[context.requestID] != nil }
+                if stillActive && context.channel.isActive {
+                    dispatchAttempt(candidateIndex: nextIndex, context: context)
+                    return
+                }
+            }
+        }
+
+        // Either non-retryable HTTP error or all same-provider candidates exhausted:
+        // complete metrics first, then flush this buffered upstream error to the client.
+        activeRequests.withLock { _ = $0.removeValue(forKey: context.requestID) }
+
+        context.observer?.recordHead(
+            statusCode: httpResponse.statusCode,
+            contentType: httpResponse.value(forHTTPHeaderField: "Content-Type")
+        )
+        if !body.isEmpty {
+            context.observer?.consumeChunk(body, at: completedAt)
+        }
+        if let record = context.observer?.finalizeIfNeeded(
+            completedAt: completedAt,
+            fallbackStatusCode: httpResponse.statusCode,
+            knownSecrets: configuredSecrets()
+        ) {
+            observabilityHub.completeRequest(record)
+        }
+
+        Self.writeBufferedUpstreamResponse(
+            channel: context.channel,
+            statusCode: httpResponse.statusCode,
+            headers: headers,
+            body: body,
+            keepAlive: context.keepAlive
+        )
+    }
+
+    private static func target(
+        _ base: ResolvedUpstreamTarget,
+        with credential: ChatGPTOAuthCredential
+    ) -> ResolvedUpstreamTarget {
+        ResolvedUpstreamTarget(
+            protocolKind: base.protocolKind,
+            isCountTokens: base.isCountTokens,
+            upstreamType: base.upstreamType,
+            accountID: base.accountID,
+            chatGPTAccountID: credential.accountID ?? base.chatGPTAccountID,
+            baseURL: base.baseURL,
+            forwardedURI: base.forwardedURI,
+            auth: .bearer(credential.accessToken),
+            proxyMode: base.proxyMode,
+            routeLabel: base.routeLabel,
+            rewrittenModel: base.rewrittenModel
+        )
     }
 
     private func findNextHealthyCandidateIndex(
@@ -715,7 +921,16 @@ final class GatewayHTTPHandler: ChannelInboundHandler, @unchecked Sendable {
 
         switch target.auth {
         case .bearer(let token):
-            upstreamRequest.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            if target.upstreamType == .chatGPT {
+                ChatGPTCodexAdapter.applyCodexHeaders(
+                    to: &upstreamRequest,
+                    accessToken: token,
+                    accountID: target.chatGPTAccountID,
+                    incomingHeaders: head.headers.map { ($0.name, $0.value) }
+                )
+            } else {
+                upstreamRequest.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            }
         case .anthropicAPIKey(let apiKey):
             upstreamRequest.setValue(apiKey, forHTTPHeaderField: "x-api-key")
         }
@@ -759,6 +974,16 @@ final class GatewayHTTPHandler: ChannelInboundHandler, @unchecked Sendable {
             secrets.append(localToken)
         }
         return secrets
+    }
+
+    static func resolveUpstreamURL(for target: ResolvedUpstreamTarget) -> URL? {
+        if target.upstreamType == .chatGPT {
+            return ChatGPTCodexAdapter.resolveResponsesHTTPURL(
+                baseURL: target.baseURL,
+                forwardedURI: target.forwardedURI
+            )
+        }
+        return resolveUpstreamURL(baseURL: target.baseURL, uri: target.forwardedURI)
     }
 
     static func resolveUpstreamURL(baseURL: URL, uri: String) -> URL? {
