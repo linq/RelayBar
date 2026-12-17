@@ -880,6 +880,81 @@ struct RelayResponsesWebSocketIntegrationTests {
         let healthAfter400 = await gateway.accountHealthSnapshots()
         #expect(healthAfter400.first(where: { $0.accountID == "openai-primary" })?.status == AccountHealthStatus.healthy)
     }
+
+    @Test("Concurrent upstream-initiated WebSocket close frames reliably preserve close code and reason without racing delegate delivery")
+    func concurrentUpstreamCloseFramesPreserveCodeAndReason() async throws {
+        let clock = ManualClock(initialDate: Date(timeIntervalSince1970: 1_762_400_000))
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("relaybar-ws-close-race-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let upstream = StubWebSocketServer(
+            handshakeHandler: { _ in
+                .accept(handler: { conn in
+                    if let text = await conn.receiveText() {
+                        try await conn.sendText("ack:\(text)")
+                        try await conn.sendClose(code: .goingAway, reason: "bye:\(text)")
+                    }
+                })
+            }
+        )
+        try await upstream.start()
+        defer { Task { try? await upstream.stop() } }
+
+        let persisted = RelayPersistedConfig(
+            host: "127.0.0.1",
+            port: 0,
+            localAuthEnabled: false,
+            defaultProxyMode: .direct,
+            openAIAccounts: [
+                OpenAIAccountConfig(
+                    id: "openai-close-test",
+                    displayName: "OpenAI Close Test",
+                    baseURL: upstream.baseURL,
+                    models: ["gpt-5.1"]
+                ),
+            ],
+            defaultUpstreams: ProtocolDefaultUpstreams(
+                chatCompletions: .openAI,
+                responses: .openAI,
+                anthropicMessages: .bailian
+            )
+        )
+        let credentials = RelayCredentials(openAIAPIKeys: ["openai-close-test": "sk-close-test"])
+        let gateway = RelayGateway(
+            config: RelayGatewayConfig(persisted: persisted, credentials: credentials, dataDirectory: tempDir),
+            clock: clock
+        )
+        let address = try await gateway.start()
+        defer { Task { try? await gateway.stop() } }
+
+        let wsURL = URL(string: "ws://127.0.0.1:\(address.port)/openai/v1/responses")!
+
+        try await withThrowingTaskGroup(of: (Int, URLSessionWebSocketTask.CloseCode, String?).self) { group in
+            for idx in 0..<12 {
+                group.addTask {
+                    let client = TestWebSocketClient()
+                    defer { client.invalidate() }
+                    let result = await client.connect(url: wsURL, headers: [:])
+                    guard case .connected(let conn) = result else {
+                        Issue.record("Expected connect \(idx) to succeed, got \(result)")
+                        return (idx, .abnormalClosure, nil)
+                    }
+                    try await conn.sendText("req-\(idx)")
+                    let ack = try await conn.receiveText()
+                    #expect(ack == "ack:req-\(idx)")
+                    let closeInfo = await conn.waitForClose()
+                    return (idx, closeInfo.code, closeInfo.reason)
+                }
+            }
+
+            for try await (idx, code, reason) in group {
+                #expect(code == .goingAway, "Connection \(idx) expected .goingAway (1001), got \(code.rawValue)")
+                #expect(reason == "bye:req-\(idx)", "Connection \(idx) expected reason bye:req-\(idx), got \(String(describing: reason))")
+            }
+        }
+    }
 }
 
 final class AsyncGate: @unchecked Sendable {
