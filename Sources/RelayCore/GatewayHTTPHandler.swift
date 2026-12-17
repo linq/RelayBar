@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import NIOCore
 import NIOHTTP1
@@ -14,13 +15,36 @@ final class GatewayHTTPHandler: ChannelInboundHandler, @unchecked Sendable {
 
     private let config: RelayGatewayConfig
     private let router: RelayRouter
+    private let healthRegistry: AccountHealthRegistry
     private let clock: any RelayClock
     private let upstreamClientPool: UpstreamHTTPClientPool
     private let observabilityHub: RelayObservabilityHub
 
+    private static let maxBufferedErrorBodyBytes = 256 * 1024
+
     private struct ActiveRequest {
         var task: URLSessionDataTask?
         let observer: RequestMetricsObserver?
+    }
+
+    private struct AttemptState {
+        var headCommitted = false
+        var bufferedErrorResponse: HTTPURLResponse?
+        var bufferedErrorHeaders: [(String, String)] = []
+        var bufferedErrorBody = Data()
+    }
+
+    private struct AttemptContext: @unchecked Sendable {
+        let requestID: String
+        let requestHead: HTTPRequestHead
+        let forwardedBody: Data
+        let route: ResolvedUpstreamRoute
+        let isStreaming: Bool
+        let requestedModel: String?
+        let observer: RequestMetricsObserver?
+        let channel: any Channel
+        let keepAlive: Bool
+        let knownSecrets: [String]
     }
 
     private struct GatewayErrorMetric {
@@ -54,12 +78,14 @@ final class GatewayHTTPHandler: ChannelInboundHandler, @unchecked Sendable {
 
     init(
         config: RelayGatewayConfig,
+        healthRegistry: AccountHealthRegistry,
         clock: any RelayClock,
         upstreamClientPool: UpstreamHTTPClientPool,
         observabilityHub: RelayObservabilityHub
     ) {
         self.config = config
-        self.router = RelayRouter(config: config)
+        self.healthRegistry = healthRegistry
+        self.router = RelayRouter(config: config, healthRegistry: healthRegistry)
         self.clock = clock
         self.upstreamClientPool = upstreamClientPool
         self.observabilityHub = observabilityHub
@@ -208,10 +234,11 @@ final class GatewayHTTPHandler: ChannelInboundHandler, @unchecked Sendable {
             uri: head.uri,
             protocolKind: protocolKind,
             isCountTokens: isCountTokens,
-            requestedModel: inspected.model
+            requestedModel: inspected.model,
+            at: startedAt
         )
 
-        let target: ResolvedUpstreamTarget
+        let route: ResolvedUpstreamRoute
         switch resolution {
         case .protocolMismatch(let message, let upstreamType, let proto, let routeLabel):
             if !isCountTokens {
@@ -266,66 +293,408 @@ final class GatewayHTTPHandler: ChannelInboundHandler, @unchecked Sendable {
             )
             return
 
-        case .target(let resolved):
-            target = resolved
-        }
+        case .allCoolingDown(
+            let upstreamType,
+            let proto,
+            let countTokens,
+            let routeLabel,
+            let rewrittenModel,
+            let earliestCooldownUntil,
+            let lastFailure
+        ):
+            let retryAfterSeconds = max(1, Int(ceil(earliestCooldownUntil.timeIntervalSince(startedAt))))
+            let statusCode = lastFailure?.statusCode ?? 429
+            let accountID = lastFailure?.accountID ?? "all_cooling_down"
+            let fallbackMessage = "All \(upstreamType.rawValue) accounts are cooling down; retry after \(retryAfterSeconds)s"
+            let errorSummary = lastFailure.flatMap { failure in
+                ErrorSummarySanitizer.buildSummary(
+                    statusCode: failure.statusCode,
+                    errorBody: failure.body,
+                    transportError: nil,
+                    knownSecrets: configuredSecrets()
+                )
+            } ?? fallbackMessage
 
-        let forwardedBody = RequestBodyInspector.prepareForwardedBody(
-            body: body,
-            protocolKind: target.protocolKind,
-            isCountTokens: target.isCountTokens,
-            rewrittenModel: target.rewrittenModel
-        )
-
-        guard let targetURL = Self.resolveUpstreamURL(baseURL: target.baseURL, uri: target.forwardedURI) else {
-            if !target.isCountTokens {
+            if !countTokens {
                 recordGatewayError(
                     GatewayErrorMetric(
                         requestID: requestID,
                         startedAt: startedAt,
-                        protocolKind: target.protocolKind,
+                        protocolKind: proto,
                         isStreaming: inspected.isStreaming,
-                        route: target.routeLabel,
-                        upstreamType: target.upstreamType,
-                        accountID: target.accountID,
+                        route: routeLabel,
+                        upstreamType: upstreamType,
+                        accountID: accountID,
                         requestedModel: inspected.model,
-                        mappedModel: target.rewrittenModel ?? inspected.model,
-                        statusCode: 502,
-                        message: "Invalid upstream URL"
+                        mappedModel: rewrittenModel ?? inspected.model,
+                        statusCode: statusCode,
+                        message: errorSummary
                     )
                 )
             }
+
+            if let lastFailure, !lastFailure.body.isEmpty {
+                Self.writeBufferedUpstreamResponse(
+                    channel: channel,
+                    statusCode: lastFailure.statusCode,
+                    headers: lastFailure.headers.map { ($0.name, $0.value) },
+                    body: lastFailure.body,
+                    keepAlive: head.isKeepAlive,
+                    overrideRetryAfterSeconds: retryAfterSeconds
+                )
+            } else {
+                Self.writeJSONError(
+                    channel: channel,
+                    status: HTTPResponseStatus(statusCode: statusCode),
+                    type: "all_accounts_cooling_down",
+                    message: fallbackMessage,
+                    additionalHeaders: [("Retry-After", "\(retryAfterSeconds)")],
+                    keepAlive: head.isKeepAlive
+                )
+            }
+            return
+
+        case .targets(let resolvedRoute):
+            route = resolvedRoute
+        }
+
+        guard let firstCandidate = route.candidates.first else {
             Self.writeJSONError(
                 channel: channel,
-                status: .badGateway,
-                message: "Invalid upstream URL",
+                status: .serviceUnavailable,
+                message: "No healthy upstream account available",
                 keepAlive: head.isKeepAlive
             )
             return
         }
 
+        let forwardedBody = RequestBodyInspector.prepareForwardedBody(
+            body: body,
+            protocolKind: route.protocolKind,
+            isCountTokens: route.isCountTokens,
+            rewrittenModel: route.rewrittenModel
+        )
+
         let observer: RequestMetricsObserver?
-        if target.isCountTokens {
+        if route.isCountTokens {
             observer = nil
         } else {
             let inFlight = InFlightRequestSnapshot(
                 id: requestID,
                 startedAt: startedAt,
-                protocolKind: target.protocolKind,
+                protocolKind: route.protocolKind,
                 transport: .http,
                 isStreaming: inspected.isStreaming,
-                route: target.routeLabel,
-                upstreamType: target.upstreamType,
-                accountID: target.accountID,
+                route: route.routeLabel,
+                upstreamType: route.upstreamType,
+                accountID: firstCandidate.accountID,
                 requestedModel: inspected.model
             )
             observer = RequestMetricsObserver(
                 metadata: inFlight,
-                initialMappedModel: target.rewrittenModel
+                initialMappedModel: route.rewrittenModel
             )
             observabilityHub.beginRequest(inFlight)
         }
 
+        activeRequests.withLock { requests in
+            requests[requestID] = ActiveRequest(task: nil, observer: observer)
+        }
+
+        let context = AttemptContext(
+            requestID: requestID,
+            requestHead: head,
+            forwardedBody: forwardedBody,
+            route: route,
+            isStreaming: inspected.isStreaming,
+            requestedModel: inspected.model,
+            observer: observer,
+            channel: channel,
+            keepAlive: head.isKeepAlive,
+            knownSecrets: configuredSecrets()
+        )
+
+        dispatchAttempt(candidateIndex: 0, context: context)
+    }
+
+    private func dispatchAttempt(candidateIndex: Int, context: AttemptContext) {
+        let isStillActive = activeRequests.withLock { $0[context.requestID] != nil }
+        guard isStillActive, context.channel.isActive else { return }
+
+        let target = context.route.candidates[candidateIndex]
+        if candidateIndex > 0 {
+            context.observer?.updateAccountID(target.accountID)
+            observabilityHub.updateInFlightAccount(requestID: context.requestID, accountID: target.accountID)
+        }
+
+        guard let targetURL = Self.resolveUpstreamURL(baseURL: target.baseURL, uri: target.forwardedURI) else {
+            activeRequests.withLock { _ = $0.removeValue(forKey: context.requestID) }
+            if let record = context.observer?.finalizeIfNeeded(
+                completedAt: clock.now,
+                fallbackStatusCode: 502,
+                explicitErrorMessage: "Invalid upstream URL",
+                knownSecrets: context.knownSecrets
+            ) {
+                observabilityHub.completeRequest(record)
+            }
+            Self.writeJSONError(
+                channel: context.channel,
+                status: .badGateway,
+                message: "Invalid upstream URL",
+                keepAlive: context.keepAlive
+            )
+            return
+        }
+
+        let upstreamRequest = Self.buildUpstreamRequest(
+            head: context.requestHead,
+            forwardedBody: context.forwardedBody,
+            target: target,
+            targetURL: targetURL
+        )
+
+        let attemptState = OSAllocatedUnfairLock<AttemptState>(initialState: AttemptState())
+        let upstreamClient = upstreamClientPool.client(for: target.proxyMode)
+
+        let task = upstreamClient.stream(
+            request: upstreamRequest,
+            onHead: { [self] httpResponse in
+                let rawHeaders = Self.extractHeaders(from: httpResponse)
+                if httpResponse.statusCode < 400 {
+                    attemptState.withLock { $0.headCommitted = true }
+                    healthRegistry.recordSuccess(upstreamType: target.upstreamType, accountID: target.accountID)
+                    context.observer?.recordHead(
+                        statusCode: httpResponse.statusCode,
+                        contentType: httpResponse.value(forHTTPHeaderField: "Content-Type")
+                    )
+
+                    let status = HTTPResponseStatus(statusCode: httpResponse.statusCode)
+                    var responseHeaders = HTTPHeaders()
+                    let canHaveBody = (httpResponse.statusCode != 204 && httpResponse.statusCode != 304)
+                    for (key, value) in rawHeaders {
+                        let lower = key.lowercased()
+                        if Self.hopByHopHeaders.contains(lower) || lower == "content-encoding" {
+                            continue
+                        }
+                        // Streamed upstream bodies are framed by NIO (chunked) so the client does not
+                        // treat the response as finished before onComplete records final metrics.
+                        if canHaveBody && lower == "content-length" {
+                            continue
+                        }
+                        responseHeaders.add(name: key, value: value)
+                    }
+                    responseHeaders.replaceOrAdd(
+                        name: "Connection",
+                        value: context.keepAlive ? "keep-alive" : "close"
+                    )
+
+                    let responseHead = HTTPResponseHead(
+                        version: .http1_1,
+                        status: status,
+                        headers: responseHeaders
+                    )
+                    context.channel.eventLoop.execute {
+                        context.channel.writeAndFlush(HTTPServerResponsePart.head(responseHead), promise: nil)
+                    }
+                } else {
+                    // Hold back 4xx/5xx responses before first byte so retryable failures
+                    // can cool down this account and seamlessly fail over to the next candidate.
+                    attemptState.withLock { state in
+                        state.bufferedErrorResponse = httpResponse
+                        state.bufferedErrorHeaders = rawHeaders
+                        state.bufferedErrorBody = Data()
+                    }
+                }
+            },
+            onChunk: { [self] chunk in
+                let isCommitted = attemptState.withLock { state -> Bool in
+                    if state.headCommitted {
+                        return true
+                    }
+                    let remaining = Self.maxBufferedErrorBodyBytes - state.bufferedErrorBody.count
+                    if remaining > 0 {
+                        state.bufferedErrorBody.append(chunk.prefix(remaining))
+                    }
+                    return false
+                }
+
+                if isCommitted {
+                    context.observer?.consumeChunk(chunk, at: clock.now)
+                    context.channel.eventLoop.execute {
+                        var buffer = context.channel.allocator.buffer(capacity: chunk.count)
+                        buffer.writeBytes(chunk)
+                        context.channel.writeAndFlush(HTTPServerResponsePart.body(.byteBuffer(buffer)), promise: nil)
+                    }
+                }
+            },
+            onComplete: { [self] error in
+                let snapshot = attemptState.withLock { $0 }
+                let completedAt = clock.now
+
+                // 1. Once any response head/bytes were committed to the client, NEVER fail over.
+                if snapshot.headCommitted {
+                    activeRequests.withLock { _ = $0.removeValue(forKey: context.requestID) }
+
+                    let errorStatus: HTTPResponseStatus? = {
+                        guard let error else { return nil }
+                        if let urlError = error as? URLError, urlError.code == .timedOut {
+                            return .gatewayTimeout
+                        }
+                        return .badGateway
+                    }()
+
+                    if let record = context.observer?.finalizeIfNeeded(
+                        completedAt: completedAt,
+                        fallbackStatusCode: errorStatus.map { Int($0.code) },
+                        transportError: error,
+                        knownSecrets: context.knownSecrets
+                    ) {
+                        observabilityHub.completeRequest(record)
+                    }
+
+                    context.channel.eventLoop.execute {
+                        if error != nil {
+                            if let provider = context.channel as? any SocketOptionProvider {
+                                _ = provider.setSoLinger(linger(l_onoff: 1, l_linger: 0)).always { _ in
+                                    context.channel.close(promise: nil)
+                                }
+                            } else {
+                                context.channel.close(promise: nil)
+                            }
+                        } else {
+                            Self.finishResponse(channel: context.channel, keepAlive: context.keepAlive)
+                        }
+                    }
+                    return
+                }
+
+                // 2. Complete non-2xx/3xx error buffered before first byte: evaluate failover.
+                if error == nil, let httpResponse = snapshot.bufferedErrorResponse {
+                    let decision = FailoverClassifier.classify(
+                        statusCode: httpResponse.statusCode,
+                        headers: snapshot.bufferedErrorHeaders,
+                        body: snapshot.bufferedErrorBody,
+                        now: completedAt
+                    )
+
+                    if case .failover(let reason, let cooldownUntil) = decision {
+                        healthRegistry.recordCooldown(
+                            upstreamType: target.upstreamType,
+                            accountID: target.accountID,
+                            until: cooldownUntil,
+                            reason: reason.rawValue,
+                            statusCode: httpResponse.statusCode,
+                            headers: snapshot.bufferedErrorHeaders,
+                            body: snapshot.bufferedErrorBody,
+                            at: completedAt
+                        )
+
+                        if let nextIndex = findNextHealthyCandidateIndex(
+                            after: candidateIndex,
+                            in: context.route.candidates,
+                            at: completedAt
+                        ) {
+                            let stillActive = activeRequests.withLock { $0[context.requestID] != nil }
+                            if stillActive && context.channel.isActive {
+                                dispatchAttempt(candidateIndex: nextIndex, context: context)
+                                return
+                            }
+                        }
+                    }
+
+                    // Either non-retryable HTTP error or all same-provider candidates exhausted:
+                    // complete metrics first, then flush this buffered upstream error to the client.
+                    activeRequests.withLock { _ = $0.removeValue(forKey: context.requestID) }
+
+                    context.observer?.recordHead(
+                        statusCode: httpResponse.statusCode,
+                        contentType: httpResponse.value(forHTTPHeaderField: "Content-Type")
+                    )
+                    if !snapshot.bufferedErrorBody.isEmpty {
+                        context.observer?.consumeChunk(snapshot.bufferedErrorBody, at: completedAt)
+                    }
+                    if let record = context.observer?.finalizeIfNeeded(
+                        completedAt: completedAt,
+                        fallbackStatusCode: httpResponse.statusCode,
+                        knownSecrets: context.knownSecrets
+                    ) {
+                        observabilityHub.completeRequest(record)
+                    }
+
+                    Self.writeBufferedUpstreamResponse(
+                        channel: context.channel,
+                        statusCode: httpResponse.statusCode,
+                        headers: snapshot.bufferedErrorHeaders,
+                        body: snapshot.bufferedErrorBody,
+                        keepAlive: context.keepAlive
+                    )
+                    return
+                }
+
+                // 3. Transport failure before response head (timeout, connection refused, etc.).
+                activeRequests.withLock { _ = $0.removeValue(forKey: context.requestID) }
+
+                let errorStatus: HTTPResponseStatus = {
+                    if let urlError = error as? URLError, urlError.code == .timedOut {
+                        return .gatewayTimeout
+                    }
+                    return .badGateway
+                }()
+
+                if let record = context.observer?.finalizeIfNeeded(
+                    completedAt: completedAt,
+                    fallbackStatusCode: Int(errorStatus.code),
+                    transportError: error,
+                    explicitErrorMessage: error == nil ? "Empty upstream response" : nil,
+                    knownSecrets: context.knownSecrets
+                ) {
+                    observabilityHub.completeRequest(record)
+                }
+
+                let message = error.map { "Upstream request failed: \($0.localizedDescription)" }
+                    ?? "Empty upstream response"
+                Self.writeJSONError(
+                    channel: context.channel,
+                    status: errorStatus,
+                    message: message,
+                    keepAlive: context.keepAlive
+                )
+            }
+        )
+
+        activeRequests.withLock { requests in
+            if var active = requests[context.requestID] {
+                active.task = task
+                requests[context.requestID] = active
+            }
+        }
+    }
+
+    private func findNextHealthyCandidateIndex(
+        after currentIndex: Int,
+        in candidates: [ResolvedUpstreamTarget],
+        at now: Date
+    ) -> Int? {
+        guard currentIndex + 1 < candidates.count else { return nil }
+        for idx in (currentIndex + 1)..<candidates.count {
+            let candidate = candidates[idx]
+            if !healthRegistry.isCoolingDown(
+                upstreamType: candidate.upstreamType,
+                accountID: candidate.accountID,
+                at: now
+            ) {
+                return idx
+            }
+        }
+        return nil
+    }
+
+    private static func buildUpstreamRequest(
+        head: HTTPRequestHead,
+        forwardedBody: Data,
+        target: ResolvedUpstreamTarget,
+        targetURL: URL
+    ) -> URLRequest {
         var upstreamRequest = URLRequest(url: targetURL)
         upstreamRequest.httpMethod = head.method.rawValue
         upstreamRequest.httpBody = forwardedBody
@@ -351,111 +720,11 @@ final class GatewayHTTPHandler: ChannelInboundHandler, @unchecked Sendable {
             upstreamRequest.setValue(apiKey, forHTTPHeaderField: "x-api-key")
         }
 
-        let keepAlive = head.isKeepAlive
-        let headWritten = OSAllocatedUnfairLock<Bool>(initialState: false)
-        let activeRequestsBox = self.activeRequests
-        let clock = self.clock
-        let observabilityHub = self.observabilityHub
-        let knownSecrets = configuredSecrets()
-        let upstreamClient = upstreamClientPool.client(for: target.proxyMode)
+        return upstreamRequest
+    }
 
-        activeRequestsBox.withLock { requests in
-            requests[requestID] = ActiveRequest(task: nil, observer: observer)
-        }
-
-        let task = upstreamClient.stream(
-            request: upstreamRequest,
-            onHead: { httpResponse in
-                observer?.recordHead(
-                    statusCode: httpResponse.statusCode,
-                    contentType: httpResponse.value(forHTTPHeaderField: "Content-Type")
-                )
-                headWritten.withLock { $0 = true }
-                let status = HTTPResponseStatus(statusCode: httpResponse.statusCode)
-                var responseHeaders = HTTPHeaders()
-                let hasContentEncoding = httpResponse.allHeaderFields.keys.contains {
-                    String(describing: $0).caseInsensitiveCompare("Content-Encoding") == .orderedSame
-                }
-                for (rawKey, rawValue) in httpResponse.allHeaderFields {
-                    let key = String(describing: rawKey)
-                    let lower = key.lowercased()
-                    if Self.hopByHopHeaders.contains(lower) || lower == "content-encoding" {
-                        continue
-                    }
-                    if hasContentEncoding && lower == "content-length" {
-                        continue
-                    }
-                    responseHeaders.add(name: key, value: String(describing: rawValue))
-                }
-                responseHeaders.replaceOrAdd(name: "Connection", value: keepAlive ? "keep-alive" : "close")
-
-                let responseHead = HTTPResponseHead(
-                    version: .http1_1,
-                    status: status,
-                    headers: responseHeaders
-                )
-                channel.eventLoop.execute {
-                    channel.writeAndFlush(HTTPServerResponsePart.head(responseHead), promise: nil)
-                }
-            },
-            onChunk: { chunk in
-                observer?.consumeChunk(chunk, at: clock.now)
-                channel.eventLoop.execute {
-                    var buffer = channel.allocator.buffer(capacity: chunk.count)
-                    buffer.writeBytes(chunk)
-                    channel.writeAndFlush(HTTPServerResponsePart.body(.byteBuffer(buffer)), promise: nil)
-                }
-            },
-            onComplete: { error in
-                activeRequestsBox.withLock { requests in
-                    _ = requests.removeValue(forKey: requestID)
-                }
-
-                let completedAt = clock.now
-                let errorStatus: HTTPResponseStatus? = {
-                    guard let error else { return nil }
-                    if let urlError = error as? URLError, urlError.code == .timedOut {
-                        return .gatewayTimeout
-                    }
-                    return .badGateway
-                }()
-
-                if let record = observer?.finalizeIfNeeded(
-                    completedAt: completedAt,
-                    fallbackStatusCode: errorStatus.map { Int($0.code) },
-                    transportError: error,
-                    knownSecrets: knownSecrets
-                ) {
-                    observabilityHub.completeRequest(record)
-                }
-
-                channel.eventLoop.execute {
-                    let alreadySentHead = headWritten.withLock { $0 }
-                    if let error {
-                        if !alreadySentHead {
-                            Self.writeJSONError(
-                                channel: channel,
-                                status: errorStatus ?? .badGateway,
-                                message: "Upstream request failed: \(error.localizedDescription)",
-                                keepAlive: keepAlive
-                            )
-                        } else {
-                            channel.close(promise: nil)
-                        }
-                        return
-                    }
-
-                    Self.finishResponse(channel: channel, keepAlive: keepAlive)
-                }
-            }
-        )
-
-        activeRequestsBox.withLock { requests in
-            if var active = requests[requestID] {
-                active.task = task
-                requests[requestID] = active
-            }
-        }
+    private static func extractHeaders(from httpResponse: HTTPURLResponse) -> [(String, String)] {
+        httpResponse.allHeaderFields.map { (String(describing: $0.key), String(describing: $0.value)) }
     }
 
     private func recordGatewayError(_ error: GatewayErrorMetric) {
@@ -537,6 +806,7 @@ final class GatewayHTTPHandler: ChannelInboundHandler, @unchecked Sendable {
         status: HTTPResponseStatus,
         type: String = "relay_error",
         message: String,
+        additionalHeaders: [(String, String)] = [],
         keepAlive: Bool
     ) {
         struct ErrorEnvelope: Codable {
@@ -553,6 +823,7 @@ final class GatewayHTTPHandler: ChannelInboundHandler, @unchecked Sendable {
             status: status,
             contentType: "application/json",
             body: data,
+            additionalHeaders: additionalHeaders,
             keepAlive: keepAlive
         )
     }
@@ -562,15 +833,59 @@ final class GatewayHTTPHandler: ChannelInboundHandler, @unchecked Sendable {
         status: HTTPResponseStatus,
         contentType: String,
         body: Data,
+        additionalHeaders: [(String, String)] = [],
         keepAlive: Bool
     ) {
         channel.eventLoop.execute {
             var headers = HTTPHeaders()
             headers.add(name: "Content-Type", value: contentType)
             headers.add(name: "Content-Length", value: "\(body.count)")
+            for (name, value) in additionalHeaders {
+                headers.replaceOrAdd(name: name, value: value)
+            }
             headers.add(name: "Connection", value: keepAlive ? "keep-alive" : "close")
 
             let head = HTTPResponseHead(version: .http1_1, status: status, headers: headers)
+            channel.write(HTTPServerResponsePart.head(head), promise: nil)
+
+            if !body.isEmpty {
+                var buffer = channel.allocator.buffer(capacity: body.count)
+                buffer.writeBytes(body)
+                channel.write(HTTPServerResponsePart.body(.byteBuffer(buffer)), promise: nil)
+            }
+
+            finishResponse(channel: channel, keepAlive: keepAlive)
+        }
+    }
+
+    private static func writeBufferedUpstreamResponse(
+        channel: any Channel,
+        statusCode: Int,
+        headers rawHeaders: [(String, String)],
+        body: Data,
+        keepAlive: Bool,
+        overrideRetryAfterSeconds: Int? = nil
+    ) {
+        channel.eventLoop.execute {
+            let status = HTTPResponseStatus(statusCode: statusCode)
+            var responseHeaders = HTTPHeaders()
+            for (key, value) in rawHeaders {
+                let lower = key.lowercased()
+                if Self.hopByHopHeaders.contains(lower)
+                    || lower == "content-encoding"
+                    || lower == "content-length"
+                {
+                    continue
+                }
+                responseHeaders.add(name: key, value: value)
+            }
+            if let retryAfter = overrideRetryAfterSeconds {
+                responseHeaders.replaceOrAdd(name: "Retry-After", value: "\(retryAfter)")
+            }
+            responseHeaders.replaceOrAdd(name: "Content-Length", value: "\(body.count)")
+            responseHeaders.replaceOrAdd(name: "Connection", value: keepAlive ? "keep-alive" : "close")
+
+            let head = HTTPResponseHead(version: .http1_1, status: status, headers: responseHeaders)
             channel.write(HTTPServerResponsePart.head(head), promise: nil)
 
             if !body.isEmpty {

@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import NIOCore
 import NIOHTTP1
@@ -48,6 +49,18 @@ final class StubResponseWriter: @unchecked Sendable {
     func finish() async throws {
         try await channel.eventLoop.submit {
             self.channel.writeAndFlush(HTTPServerResponsePart.end(nil), promise: nil)
+        }.get()
+    }
+
+    func closeAbruptly() async throws {
+        try await channel.eventLoop.submit {
+            if let provider = self.channel as? any SocketOptionProvider {
+                _ = provider.setSoLinger(linger(l_onoff: 1, l_linger: 0)).always { _ in
+                    self.channel.close(promise: nil)
+                }
+            } else {
+                self.channel.close(promise: nil)
+            }
         }.get()
     }
 

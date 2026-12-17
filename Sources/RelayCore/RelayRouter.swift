@@ -27,8 +27,27 @@ struct ResolvedUpstreamTarget: Sendable, Equatable {
     let rewrittenModel: String?
 }
 
+struct ResolvedUpstreamRoute: Sendable, Equatable {
+    let protocolKind: RelayProtocol
+    let isCountTokens: Bool
+    let upstreamType: UpstreamType
+    let forwardedURI: String
+    let routeLabel: String
+    let rewrittenModel: String?
+    let candidates: [ResolvedUpstreamTarget]
+}
+
 enum RouteResolution: Sendable, Equatable {
-    case target(ResolvedUpstreamTarget)
+    case targets(ResolvedUpstreamRoute)
+    case allCoolingDown(
+        upstreamType: UpstreamType,
+        protocolKind: RelayProtocol,
+        isCountTokens: Bool,
+        routeLabel: String,
+        rewrittenModel: String?,
+        earliestCooldownUntil: Date,
+        lastFailure: UpstreamFailureSnapshot?
+    )
     case protocolMismatch(message: String, upstreamType: UpstreamType, protocolKind: RelayProtocol, routeLabel: String)
     case unconfigured(message: String, upstreamType: UpstreamType, protocolKind: RelayProtocol, routeLabel: String)
 }
@@ -77,7 +96,7 @@ struct RelayRouter: Sendable {
         }
     }
 
-    private struct AccountCandidate {
+    private struct AccountCandidate: Sendable {
         let id: String
         let upstreamType: UpstreamType
         let baseURL: URL
@@ -87,9 +106,11 @@ struct RelayRouter: Sendable {
     }
 
     let config: RelayGatewayConfig
+    let healthRegistry: AccountHealthRegistry
 
-    init(config: RelayGatewayConfig) {
+    init(config: RelayGatewayConfig, healthRegistry: AccountHealthRegistry) {
         self.config = config
+        self.healthRegistry = healthRegistry
     }
 
     func classifyEndpoint(method: HTTPMethod, uri: String) -> RelayEndpointKind {
@@ -139,7 +160,8 @@ struct RelayRouter: Sendable {
         uri: String,
         protocolKind: RelayProtocol,
         isCountTokens: Bool,
-        requestedModel: String?
+        requestedModel: String?,
+        at now: Date? = nil
     ) -> RouteResolution {
         let (path, query) = Self.splitPathAndQuery(uri)
         let (explicitPrefix, strippedPath) = Self.stripExplicitPrefix(from: path)
@@ -184,11 +206,7 @@ struct RelayRouter: Sendable {
         }
 
         let candidates = enabledCandidates(for: upstreamType, protocolKind: protocolKind)
-        guard let selected = selectCandidate(
-            from: candidates,
-            preferredID: targetAccountID,
-            primaryID: config.primaryAccountIDs[upstreamType]
-        ) else {
+        guard !candidates.isEmpty else {
             return .unconfigured(
                 message: Self.unconfiguredMessage(for: upstreamType),
                 upstreamType: upstreamType,
@@ -197,18 +215,50 @@ struct RelayRouter: Sendable {
             )
         }
 
-        return .target(
+        let partition = healthRegistry.partitionCandidates(
+            candidates,
+            id: \.id,
+            upstreamType: upstreamType,
+            preferredAccountID: targetAccountID,
+            at: now
+        )
+
+        guard !partition.healthy.isEmpty else {
+            return .allCoolingDown(
+                upstreamType: upstreamType,
+                protocolKind: protocolKind,
+                isCountTokens: isCountTokens,
+                routeLabel: routeLabel,
+                rewrittenModel: rewrittenModel,
+                earliestCooldownUntil: partition.earliestCooldownUntil ?? (now ?? Date()).addingTimeInterval(FailoverClassifier.defaultCooldownSeconds),
+                lastFailure: partition.lastFailure
+            )
+        }
+
+        let resolvedTargets = partition.healthy.map { candidate in
             ResolvedUpstreamTarget(
                 protocolKind: protocolKind,
                 isCountTokens: isCountTokens,
                 upstreamType: upstreamType,
-                accountID: selected.id,
-                baseURL: selected.baseURL,
+                accountID: candidate.id,
+                baseURL: candidate.baseURL,
                 forwardedURI: forwardedURI,
-                auth: selected.auth,
-                proxyMode: effectiveProxyMode(accountOverride: selected.proxyOverride, upstreamType: upstreamType),
+                auth: candidate.auth,
+                proxyMode: effectiveProxyMode(accountOverride: candidate.proxyOverride, upstreamType: upstreamType),
                 routeLabel: routeLabel,
                 rewrittenModel: rewrittenModel
+            )
+        }
+
+        return .targets(
+            ResolvedUpstreamRoute(
+                protocolKind: protocolKind,
+                isCountTokens: isCountTokens,
+                upstreamType: upstreamType,
+                forwardedURI: forwardedURI,
+                routeLabel: routeLabel,
+                rewrittenModel: rewrittenModel,
+                candidates: resolvedTargets
             )
         )
     }
@@ -322,20 +372,6 @@ struct RelayRouter: Sendable {
                 )
             }
         }
-    }
-
-    private func selectCandidate(
-        from candidates: [AccountCandidate],
-        preferredID: String?,
-        primaryID: String?
-    ) -> AccountCandidate? {
-        if let preferredID, let match = candidates.first(where: { $0.id == preferredID }) {
-            return match
-        }
-        if let primaryID, let match = candidates.first(where: { $0.id == primaryID }) {
-            return match
-        }
-        return candidates.first
     }
 
     private func defaultUpstream(for protocolKind: RelayProtocol) -> UpstreamType {

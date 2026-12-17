@@ -13,6 +13,7 @@ public actor RelayGateway {
     private let clock: any RelayClock
     private let calendar: Calendar
     private let urlSessionConfiguration: URLSessionConfiguration?
+    private let healthRegistry: AccountHealthRegistry
     private let observabilityHub: RelayObservabilityHub
     private var upstreamClientPool: UpstreamHTTPClientPool?
     private var eventLoopGroup: MultiThreadedEventLoopGroup?
@@ -30,13 +31,25 @@ public actor RelayGateway {
         self.clock = clock
         self.calendar = calendar
         self.urlSessionConfiguration = urlSessionConfiguration
-        self.observabilityHub = RelayObservabilityHub(
+        let healthRegistry = AccountHealthRegistry(
+            primaryAccountIDs: config.primaryAccountIDs,
+            clock: clock
+        )
+        self.healthRegistry = healthRegistry
+        let hub = RelayObservabilityHub(
             host: config.host,
             version: config.version,
             retentionDays: config.retentionDays,
             clock: clock,
             calendar: calendar
         )
+        hub.setAccountHealthProvider { now in
+            healthRegistry.snapshots(for: config, at: now)
+        }
+        healthRegistry.setOnChange { [weak hub] in
+            hub?.notifyStateChanged()
+        }
+        self.observabilityHub = hub
     }
 
     public var boundAddress: BoundAddress? {
@@ -63,6 +76,18 @@ public actor RelayGateway {
         try observabilityHub.clearHistory()
     }
 
+    public func accountHealthSnapshots() -> [AccountHealthSnapshot] {
+        healthRegistry.snapshots(for: config)
+    }
+
+    public func setPrimaryAccount(_ accountID: String?, for upstreamType: UpstreamType) {
+        healthRegistry.setPrimaryAccountID(accountID, for: upstreamType)
+    }
+
+    public func clearCooldown(for upstreamType: UpstreamType, accountID: String) {
+        healthRegistry.clearCooldown(upstreamType: upstreamType, accountID: accountID)
+    }
+
     public func start() async throws -> BoundAddress {
         guard serverChannel == nil else {
             throw RelayGatewayError.alreadyRunning
@@ -78,6 +103,7 @@ public actor RelayGateway {
         let group = MultiThreadedEventLoopGroup(numberOfThreads: 2)
 
         let config = self.config
+        let healthRegistry = self.healthRegistry
         let clock = self.clock
         let observabilityHub = self.observabilityHub
 
@@ -89,6 +115,7 @@ public actor RelayGateway {
                     channel.pipeline.addHandler(
                         GatewayHTTPHandler(
                             config: config,
+                            healthRegistry: healthRegistry,
                             clock: clock,
                             upstreamClientPool: clientPool,
                             observabilityHub: observabilityHub
