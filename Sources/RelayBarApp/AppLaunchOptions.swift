@@ -32,6 +32,7 @@ struct AppLaunchOptions: Sendable {
     var demoGatewayState: DemoGatewayState
     var exportIconSheetPath: String?
     var exportSnapshotsDirectory: String?
+    var dataDirectoryPath: String?
 
     init(
         appearanceOverride: AppearanceOverride? = nil,
@@ -42,7 +43,8 @@ struct AppLaunchOptions: Sendable {
         demoFiveHourQuota: Double? = nil,
         demoGatewayState: DemoGatewayState = .active,
         exportIconSheetPath: String? = nil,
-        exportSnapshotsDirectory: String? = nil
+        exportSnapshotsDirectory: String? = nil,
+        dataDirectoryPath: String? = nil
     ) {
         self.appearanceOverride = appearanceOverride
         self.openPanelOnLaunch = openPanelOnLaunch
@@ -53,6 +55,7 @@ struct AppLaunchOptions: Sendable {
         self.demoGatewayState = demoGatewayState
         self.exportIconSheetPath = exportIconSheetPath
         self.exportSnapshotsDirectory = exportSnapshotsDirectory
+        self.dataDirectoryPath = dataDirectoryPath
     }
 
     static func parse(
@@ -74,6 +77,7 @@ struct AppLaunchOptions: Sendable {
             .flatMap { DemoGatewayState(rawValue: $0.lowercased()) } ?? .active
         var exportIconSheetPath: String? = environment["RELAYBAR_EXPORT_ICON_SHEET"]
         var exportSnapshotsDirectory: String? = environment["RELAYBAR_EXPORT_SNAPSHOTS"]
+        var dataDirectoryPath: String? = environment["RELAYBAR_DATA_DIR"]
 
         var index = 1
         while index < arguments.count {
@@ -118,6 +122,11 @@ struct AppLaunchOptions: Sendable {
                     exportSnapshotsDirectory = arguments[index + 1]
                     index += 1
                 }
+            case "--data-dir":
+                if index + 1 < arguments.count {
+                    dataDirectoryPath = arguments[index + 1]
+                    index += 1
+                }
             default:
                 break
             }
@@ -133,7 +142,8 @@ struct AppLaunchOptions: Sendable {
             demoFiveHourQuota: demoQuota,
             demoGatewayState: demoState,
             exportIconSheetPath: exportIconSheetPath,
-            exportSnapshotsDirectory: exportSnapshotsDirectory
+            exportSnapshotsDirectory: exportSnapshotsDirectory,
+            dataDirectoryPath: dataDirectoryPath
         )
     }
 }
@@ -358,10 +368,218 @@ enum DemoSnapshotFactory {
                 averageTTFTMs: 448,
                 averageTokensPerSecond: 67.4
             ),
-            accountHealth: [],
+            accountHealth: makeDemoAccountHealth(now: now),
             activeChatGPTAccountID: primaryAccount.accountID,
             chatGPTQuotas: [primaryAccount, backupAccount]
         )
+    }
+
+    static func makeDemoAccountHealth(now: Date = Date()) -> [AccountHealthSnapshot] {
+        [
+            AccountHealthSnapshot(
+                upstreamType: .chatGPT,
+                accountID: "acct-pro-main",
+                isPrimary: true,
+                status: .healthy
+            ),
+            AccountHealthSnapshot(
+                upstreamType: .chatGPT,
+                accountID: "acct-plus-backup",
+                isPrimary: false,
+                status: .coolingDown,
+                cooldownUntil: now.addingTimeInterval(42),
+                cooldownReason: "Rate limit 429",
+                lastFailureStatusCode: 429,
+                updatedAt: now.addingTimeInterval(-18)
+            ),
+            AccountHealthSnapshot(
+                upstreamType: .openAI,
+                accountID: "openai-main",
+                isPrimary: true,
+                status: .healthy
+            ),
+            AccountHealthSnapshot(
+                upstreamType: .openAI,
+                accountID: "openai-relay",
+                isPrimary: false,
+                status: .healthy
+            ),
+            AccountHealthSnapshot(
+                upstreamType: .bailian,
+                accountID: "bailian-cn",
+                isPrimary: true,
+                status: .healthy
+            ),
+            AccountHealthSnapshot(
+                upstreamType: .bailian,
+                accountID: "bailian-intl",
+                isPrimary: false,
+                status: .healthy
+            ),
+        ]
+    }
+
+    static func makeDemoPersistedConfig() -> RelayPersistedConfig {
+        RelayPersistedConfig(
+            host: "127.0.0.1",
+            port: 8787,
+            localAuthEnabled: true,
+            retentionDays: 90,
+            defaultProxyMode: .systemDefault,
+            upstreamProxyOverrides: [
+                .bailian: .direct,
+                .chatGPT: .custom(host: "127.0.0.1", port: 7890, scheme: .http),
+            ],
+            openAIAccounts: [
+                OpenAIAccountConfig(
+                    id: "openai-main",
+                    displayName: "OpenAI Official",
+                    baseURL: URL(string: "https://api.openai.com")!,
+                    isEnabled: true,
+                    models: ["gpt-4.1", "o4-mini"]
+                ),
+                OpenAIAccountConfig(
+                    id: "openai-relay",
+                    displayName: "Team Relay",
+                    baseURL: URL(string: "https://relay.internal.dev/v1")!,
+                    isEnabled: true,
+                    models: ["gpt-4.1-mini"]
+                ),
+            ],
+            bailianAccounts: [
+                BailianAccountConfig(
+                    id: "bailian-cn",
+                    displayName: "Bailian CN Coding",
+                    region: .domestic,
+                    isEnabled: true,
+                    models: ["qwen3-coder-plus", "glm-4.7"]
+                ),
+                BailianAccountConfig(
+                    id: "bailian-intl",
+                    displayName: "Bailian Intl",
+                    region: .international,
+                    isEnabled: false,
+                    models: ["qwen3-coder-plus"]
+                ),
+            ],
+            chatGPTAccounts: [
+                ChatGPTAccountConfig(
+                    id: "acct-pro-main",
+                    displayName: "linq@work",
+                    email: "linq@work.dev",
+                    planType: "Pro",
+                    isEnabled: true,
+                    models: ["gpt-5.3-codex"]
+                ),
+                ChatGPTAccountConfig(
+                    id: "acct-plus-backup",
+                    displayName: "linq@personal",
+                    email: "linq@personal.me",
+                    planType: "Plus",
+                    isEnabled: true,
+                    models: ["gpt-5.3-codex"]
+                ),
+            ],
+            primaryAccountIDs: [
+                .chatGPT: "acct-pro-main",
+                .openAI: "openai-main",
+                .bailian: "bailian-cn",
+            ],
+            defaultUpstreams: ProtocolDefaultUpstreams(
+                chatCompletions: .openAI,
+                responses: .chatGPT,
+                anthropicMessages: .bailian
+            ),
+            routingRules: [
+                ModelRoutingRule(
+                    id: "rule-codex",
+                    pattern: "gpt-5*",
+                    upstreamType: .chatGPT,
+                    targetAccountID: nil,
+                    targetModel: nil,
+                    isEnabled: true
+                ),
+                ModelRoutingRule(
+                    id: "rule-claude",
+                    pattern: "claude*",
+                    upstreamType: .bailian,
+                    targetAccountID: "bailian-cn",
+                    targetModel: "qwen3-coder-plus",
+                    isEnabled: true
+                ),
+                ModelRoutingRule(
+                    id: "rule-qwen",
+                    pattern: "qwen*",
+                    upstreamType: .bailian,
+                    targetAccountID: nil,
+                    targetModel: nil,
+                    isEnabled: true
+                ),
+                ModelRoutingRule(
+                    id: "rule-gpt4",
+                    pattern: "gpt-4*",
+                    upstreamType: .openAI,
+                    targetAccountID: "openai-main",
+                    targetModel: nil,
+                    isEnabled: true
+                ),
+            ]
+        )
+    }
+
+    static func makeDemoCredentials() -> RelayCredentials {
+        RelayCredentials(
+            localBearerToken: "rb_demo_9f8a7c6e5d4b3a2c1e0f9a8b7c6d",
+            openAIAPIKeys: [
+                "openai-main": "sk-proj-demo-main-key",
+                "openai-relay": "sk-relay-demo-key",
+            ],
+            bailianAPIKeys: [
+                "bailian-cn": "sk-sp-demo-bailian-cn",
+                "bailian-intl": "sk-sp-demo-bailian-intl",
+            ],
+            chatGPTTokens: [
+                "acct-pro-main": ChatGPTOAuthCredential(
+                    accessToken: "demo-pro-token",
+                    refreshToken: "demo-pro-refresh",
+                    accountID: "acct-pro-main"
+                ),
+                "acct-plus-backup": ChatGPTOAuthCredential(
+                    accessToken: "demo-plus-token",
+                    refreshToken: "demo-plus-refresh",
+                    accountID: "acct-plus-backup"
+                ),
+            ]
+        )
+    }
+
+    static func makeDemoConnectivityResults() -> [String: UpstreamConnectivityResult] {
+        [
+            "\(UpstreamType.chatGPT.rawValue):acct-pro-main": UpstreamConnectivityResult(
+                upstreamType: .chatGPT,
+                accountID: "acct-pro-main",
+                isReachable: true,
+                statusCode: 200,
+                latencyMs: 142,
+                detail: "Connected (HTTP 200 · 5h 82%)"
+            ),
+            "\(UpstreamType.openAI.rawValue):openai-main": UpstreamConnectivityResult(
+                upstreamType: .openAI,
+                accountID: "openai-main",
+                isReachable: true,
+                statusCode: 200,
+                latencyMs: 118,
+                detail: "Connected (HTTP 200 · 42 models)"
+            ),
+            "\(UpstreamType.bailian.rawValue):bailian-cn": UpstreamConnectivityResult(
+                upstreamType: .bailian,
+                accountID: "bailian-cn",
+                isReachable: true,
+                statusCode: 200,
+                latencyMs: 96,
+                detail: "OpenAI: HTTP 200 · Anthropic: HTTP 200"
+            ),
+        ]
     }
 
     static func makeDemoHistoryRecords(now: Date = Date()) -> [RequestMetricRecord] {

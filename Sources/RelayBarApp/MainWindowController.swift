@@ -152,27 +152,11 @@ struct MainWindowShellView: View {
                 OverviewPageView(viewModel: viewModel)
             case .requests:
                 RequestLogsPageView(viewModel: viewModel)
-            case .upstreams, .settings:
-                placeholderTabView(tab: viewModel.selectedTab, palette: palette)
+            case .upstreams:
+                ProvidersRoutingPageView(viewModel: viewModel)
+            case .settings:
+                SettingsPageView(viewModel: viewModel)
             }
-        }
-    }
-
-    private func placeholderTabView(tab: MainWindowTab, palette: LunarPalette) -> some View {
-        VStack(spacing: 12) {
-            Spacer()
-            Image(systemName: tab.systemImage)
-                .font(.system(size: 28, weight: .medium))
-                .foregroundStyle(palette.accentGoldText)
-
-            Text(tab.title)
-                .font(.system(size: 18, weight: .bold, design: .rounded))
-                .foregroundStyle(palette.textPrimary)
-
-            Text("Local Gateway \(viewModel.isRunning ? viewModel.baseURLString : "Stopped")")
-                .font(LunarTypography.metricDigit(size: 12.5, weight: .medium))
-                .foregroundStyle(palette.textSecondary)
-            Spacer()
         }
     }
 

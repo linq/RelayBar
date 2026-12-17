@@ -142,6 +142,42 @@ enum SnapshotVerificationExporter {
             logFilter: RequestLogFilter(status: .error, timeRange: .all),
             selectedRecordID: "req-05"
         )
+        try exportMainWindow(
+            name: "window-upstreams-dark.png",
+            directory: directory,
+            colorScheme: .dark,
+            tab: .upstreams,
+            providerTab: .chatGPT,
+            snippetKind: .codexCLI
+        )
+        try exportMainWindow(
+            name: "window-upstreams-light.png",
+            directory: directory,
+            colorScheme: .light,
+            tab: .upstreams,
+            providerTab: .chatGPT,
+            snippetKind: .codexCLI
+        )
+        try exportMainWindow(
+            name: "window-upstreams-bailian-dark.png",
+            directory: directory,
+            colorScheme: .dark,
+            tab: .upstreams,
+            providerTab: .bailian,
+            snippetKind: .claudeCode
+        )
+        try exportMainWindow(
+            name: "window-settings-dark.png",
+            directory: directory,
+            colorScheme: .dark,
+            tab: .settings
+        )
+        try exportMainWindow(
+            name: "window-settings-light.png",
+            directory: directory,
+            colorScheme: .light,
+            tab: .settings
+        )
     }
 
     private static func exportPanel(
@@ -254,7 +290,9 @@ enum SnapshotVerificationExporter {
         tab: MainWindowTab = .overview,
         overviewRange: MetricsTimeRange = .today,
         logFilter: RequestLogFilter? = nil,
-        selectedRecordID: String? = nil
+        selectedRecordID: String? = nil,
+        providerTab: UpstreamType? = nil,
+        snippetKind: ClientSnippetKind? = nil
     ) throws {
         let vm = AppViewModel(
             options: AppLaunchOptions(
@@ -277,6 +315,12 @@ enum SnapshotVerificationExporter {
         }
         if let selectedRecordID {
             vm.selectedLogRecordID = selectedRecordID
+        }
+        if let providerTab {
+            vm.selectedProviderTab = providerTab
+        }
+        if let snippetKind {
+            vm.selectedSnippetKind = snippetKind
         }
 
         let window = NSWindow(

@@ -92,6 +92,26 @@ final class RelayObservabilityHub: @unchecked Sendable {
         broadcastCurrentSnapshot()
     }
 
+    func updateConfiguration(host: String, retentionDays: Int) {
+        let clampedRetention = max(1, retentionDays)
+        let storeToPrune: SQLiteMetricsStore? = state.withLock { state in
+            if !state.isRunning {
+                state.host = host
+            }
+            let retentionChanged = state.retentionDays != clampedRetention
+            state.retentionDays = clampedRetention
+            if retentionChanged {
+                state.lastPrunedAt = nil
+                return state.store
+            }
+            return nil
+        }
+        if let storeToPrune {
+            _ = try? executePrune(store: storeToPrune, retentionDays: clampedRetention, now: clock.now)
+        }
+        broadcastCurrentSnapshot()
+    }
+
     func beginRequest(_ request: InFlightRequestSnapshot) {
         state.withLock { state in
             state.inFlight.insert(request, at: 0)

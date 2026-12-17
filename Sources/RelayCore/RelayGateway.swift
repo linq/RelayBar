@@ -7,6 +7,7 @@ import NIOWebSocket
 public enum RelayGatewayError: Error, Sendable, Equatable {
     case alreadyRunning
     case failedToBindPort
+    case invalidPort(Int)
 }
 
 public actor RelayGateway {
@@ -100,6 +101,124 @@ public actor RelayGateway {
         serverChannel != nil
     }
 
+    public func currentConfig() -> RelayGatewayConfig {
+        configBox.current
+    }
+
+    @discardableResult
+    public func applyConfiguration(
+        persisted: RelayPersistedConfig,
+        credentials: RelayCredentials
+    ) async throws -> BoundAddress? {
+        guard (0...65_535).contains(persisted.port) else {
+            throw RelayGatewayError.invalidPort(persisted.port)
+        }
+
+        var normalizedPersisted = persisted
+        let trimmedHost = persisted.host.trimmingCharacters(in: .whitespacesAndNewlines)
+        normalizedPersisted.host = trimmedHost.isEmpty ? "127.0.0.1" : trimmedHost
+        normalizedPersisted.retentionDays = max(1, persisted.retentionDays)
+
+        let oldConfig = configBox.current
+        let newConfig = RelayGatewayConfig(
+            persisted: normalizedPersisted,
+            credentials: credentials,
+            chatGPTOAuth: oldConfig.chatGPTOAuth,
+            chatGPTQuotaPollInterval: oldConfig.chatGPTQuotaPollInterval,
+            dataDirectory: oldConfig.dataDirectory,
+            version: oldConfig.version
+        )
+
+        let hostChanged = normalizedPersisted.host != oldConfig.host
+        let portChanged = (normalizedPersisted.port != oldConfig.port)
+            && (normalizedPersisted.port != currentBoundAddress?.port)
+        let needsRebind = (serverChannel != nil) && (hostChanged || portChanged)
+
+        var newChannel: (any Channel)?
+        var newAddress: BoundAddress?
+
+        if needsRebind,
+           let group = eventLoopGroup,
+           let clientPool = upstreamClientPool,
+           let webSocketPool = upstreamWebSocketPool
+        {
+            let bootstrap = makeServerBootstrap(
+                group: group,
+                clientPool: clientPool,
+                webSocketPool: webSocketPool
+            )
+            do {
+                let channel = try await bootstrap.bind(
+                    host: normalizedPersisted.host,
+                    port: normalizedPersisted.port
+                ).get()
+                guard let boundPort = channel.localAddress?.port else {
+                    try? await channel.close().get()
+                    throw RelayGatewayError.failedToBindPort
+                }
+                newChannel = channel
+                newAddress = BoundAddress(host: normalizedPersisted.host, port: boundPort)
+            } catch {
+                throw RelayGatewayError.failedToBindPort
+            }
+        }
+
+        do {
+            try configStore.save(config: normalizedPersisted, credentials: credentials)
+        } catch {
+            if let newChannel {
+                try? await newChannel.close().get()
+            }
+            throw error
+        }
+
+        configBox.update { config in
+            config = newConfig
+        }
+
+        let validAccounts: [UpstreamType: Set<String>] = [
+            .openAI: Set(normalizedPersisted.openAIAccounts.map(\.id)),
+            .bailian: Set(normalizedPersisted.bailianAccounts.map(\.id)),
+            .chatGPT: Set(normalizedPersisted.chatGPTAccounts.map(\.id)),
+        ]
+        healthRegistry.syncConfiguration(
+            primaryAccountIDs: normalizedPersisted.primaryAccountIDs,
+            validAccountIDs: validAccounts
+        )
+
+        if let newChannel, let newAddress {
+            let oldChannel = serverChannel
+            serverChannel = newChannel
+            currentBoundAddress = newAddress
+            observabilityHub.setRunning(true, boundAddress: newAddress)
+            observabilityHub.updateConfiguration(
+                host: normalizedPersisted.host,
+                retentionDays: normalizedPersisted.retentionDays
+            )
+            if let oldChannel {
+                try? await oldChannel.close().get()
+            }
+            return newAddress
+        }
+
+        observabilityHub.updateConfiguration(
+            host: normalizedPersisted.host,
+            retentionDays: normalizedPersisted.retentionDays
+        )
+        return currentBoundAddress
+    }
+
+    @discardableResult
+    public func updateConfiguration(
+        _ mutate: @Sendable (inout RelayPersistedConfig, inout RelayCredentials) -> Void
+    ) async throws -> BoundAddress? {
+        let current = configBox.current
+        var persisted = current.persistedConfig
+        var credentials = current.credentials
+        mutate(&persisted, &credentials)
+        return try await applyConfiguration(persisted: persisted, credentials: credentials)
+    }
+
     public func statusSnapshot(recentLimit: Int = 20) -> RelayStatusSnapshot {
         observabilityHub.statusSnapshot(recentLimit: recentLimit)
     }
@@ -139,7 +258,17 @@ public actor RelayGateway {
     }
 
     public func clearHistory() throws {
-        try observabilityHub.clearHistory()
+        if observabilityHub.hasAttachedStore {
+            try observabilityHub.clearHistory()
+            return
+        }
+        let dbURL = configBox.current.dataDirectory.appendingPathComponent("metrics.sqlite")
+        if FileManager.default.fileExists(atPath: dbURL.path) {
+            let store = try SQLiteMetricsStore(databaseURL: dbURL)
+            defer { store.close() }
+            try store.deleteAll()
+        }
+        observabilityHub.notifyStateChanged()
     }
 
     public func accountHealthSnapshots() -> [AccountHealthSnapshot] {
@@ -170,18 +299,90 @@ public actor RelayGateway {
     }
 
     public func setPrimaryAccount(_ accountID: String?, for upstreamType: UpstreamType) {
-        configBox.update { config in
+        let persisted = configBox.update { config -> RelayPersistedConfig in
             if let accountID, !accountID.isEmpty {
                 config.primaryAccountIDs[upstreamType] = accountID
             } else {
                 config.primaryAccountIDs.removeValue(forKey: upstreamType)
             }
+            return config.persistedConfig
         }
+        try? configStore.save(config: persisted)
         healthRegistry.setPrimaryAccountID(accountID, for: upstreamType)
     }
 
     public func clearCooldown(for upstreamType: UpstreamType, accountID: String) {
         healthRegistry.clearCooldown(upstreamType: upstreamType, accountID: accountID)
+    }
+
+    public func testAccountConnectivity(
+        upstreamType: UpstreamType,
+        accountID: String
+    ) async -> UpstreamConnectivityResult {
+        let current = configBox.current
+        let target: ConnectivityTestTarget?
+        switch upstreamType {
+        case .openAI:
+            if let account = current.openAIAccounts.first(where: { $0.id == accountID }) {
+                target = .openAI(account: account, apiKey: current.credentials.openAIAPIKeys[accountID] ?? "")
+            } else {
+                target = nil
+            }
+        case .bailian:
+            if let account = current.bailianAccounts.first(where: { $0.id == accountID }) {
+                target = .bailian(account: account, apiKey: current.credentials.bailianAPIKeys[accountID] ?? "")
+            } else {
+                target = nil
+            }
+        case .chatGPT:
+            if let account = current.chatGPTAccounts.first(where: { $0.id == accountID }) {
+                let cred = current.credentials.chatGPTTokens[accountID] ?? ChatGPTOAuthCredential(accessToken: "")
+                target = .chatGPT(account: account, credential: cred)
+            } else {
+                target = nil
+            }
+        }
+
+        guard let target else {
+            return UpstreamConnectivityResult(
+                upstreamType: upstreamType,
+                accountID: accountID,
+                isReachable: false,
+                statusCode: nil,
+                latencyMs: 0,
+                detail: "Account not found"
+            )
+        }
+
+        return await UpstreamConnectivityTester.test(
+            target: target,
+            config: current,
+            baseSessionConfiguration: urlSessionConfiguration ?? URLSessionConfiguration.default,
+            tokenManager: tokenManager,
+            quotaRegistry: quotaRegistry,
+            clock: clock,
+            isRegisteredAccount: true
+        )
+    }
+
+    public func testAccountConnectivity(_ target: ConnectivityTestTarget) async -> UpstreamConnectivityResult {
+        let current = configBox.current
+        let isRegistered: Bool
+        switch target {
+        case .chatGPT(let account, _):
+            isRegistered = current.chatGPTAccounts.contains(where: { $0.id == account.id })
+        case .openAI, .bailian:
+            isRegistered = false
+        }
+        return await UpstreamConnectivityTester.test(
+            target: target,
+            config: current,
+            baseSessionConfiguration: urlSessionConfiguration ?? URLSessionConfiguration.default,
+            tokenManager: tokenManager,
+            quotaRegistry: quotaRegistry,
+            clock: clock,
+            isRegisteredAccount: isRegistered
+        )
     }
 
     @discardableResult
@@ -274,6 +475,79 @@ public actor RelayGateway {
         let webSocketPool = UpstreamWebSocketClientPool(baseConfiguration: sessionConfig)
         let group = MultiThreadedEventLoopGroup(numberOfThreads: 2)
 
+        let bootstrap = makeServerBootstrap(
+            group: group,
+            clientPool: clientPool,
+            webSocketPool: webSocketPool
+        )
+
+        do {
+            let channel = try await bootstrap.bind(host: currentConfig.host, port: currentConfig.port).get()
+            guard let port = channel.localAddress?.port else {
+                try await channel.close().get()
+                throw RelayGatewayError.failedToBindPort
+            }
+
+            self.upstreamClientPool = clientPool
+            self.upstreamWebSocketPool = webSocketPool
+            self.eventLoopGroup = group
+            self.serverChannel = channel
+            let address = BoundAddress(host: currentConfig.host, port: port)
+            self.currentBoundAddress = address
+            self.observabilityHub.setRunning(true, boundAddress: address)
+            await self.quotaPoller.start()
+            self.dailyPruneTask = Task { [observabilityHub] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(86_400))
+                    guard !Task.isCancelled else { break }
+                    _ = try? observabilityHub.pruneExpiredHistory()
+                }
+            }
+            return address
+        } catch {
+            let store = observabilityHub.detachStore()
+            store?.close()
+            clientPool.invalidateAndCancel()
+            webSocketPool.invalidateAndCancel()
+            try? await group.shutdownGracefully()
+            throw error
+        }
+    }
+
+    public func stop() async throws {
+        await quotaPoller.stop()
+        dailyPruneTask?.cancel()
+        dailyPruneTask = nil
+
+        let clientPool = upstreamClientPool
+        let webSocketPool = upstreamWebSocketPool
+        let channel = serverChannel
+        let group = eventLoopGroup
+
+        upstreamClientPool = nil
+        upstreamWebSocketPool = nil
+        serverChannel = nil
+        eventLoopGroup = nil
+        currentBoundAddress = nil
+        observabilityHub.setRunning(false, boundAddress: nil)
+
+        clientPool?.invalidateAndCancel()
+        webSocketPool?.invalidateAndCancel()
+        if let channel {
+            try await channel.close().get()
+        }
+        if let group {
+            try await group.shutdownGracefully()
+        }
+        let store = observabilityHub.detachStore()
+        store?.close()
+    }
+
+    private func makeServerBootstrap(
+        group: MultiThreadedEventLoopGroup,
+        clientPool: UpstreamHTTPClientPool,
+        webSocketPool: UpstreamWebSocketClientPool
+    ) -> ServerBootstrap {
         let configBox = self.configBox
         let healthRegistry = self.healthRegistry
         let quotaRegistry = self.quotaRegistry
@@ -290,7 +564,7 @@ public actor RelayGateway {
             observabilityHub: observabilityHub
         )
 
-        let bootstrap = ServerBootstrap(group: group)
+        return ServerBootstrap(group: group)
             .serverChannelOption(.backlog, value: 256)
             .serverChannelOption(.socketOption(.so_reuseaddr), value: 1)
             .childChannelInitializer { channel in
@@ -354,66 +628,5 @@ public actor RelayGateway {
                 }
             }
             .childChannelOption(.socketOption(.so_reuseaddr), value: 1)
-
-        do {
-            let channel = try await bootstrap.bind(host: currentConfig.host, port: currentConfig.port).get()
-            guard let port = channel.localAddress?.port else {
-                try await channel.close().get()
-                throw RelayGatewayError.failedToBindPort
-            }
-
-            self.upstreamClientPool = clientPool
-            self.upstreamWebSocketPool = webSocketPool
-            self.eventLoopGroup = group
-            self.serverChannel = channel
-            let address = BoundAddress(host: currentConfig.host, port: port)
-            self.currentBoundAddress = address
-            self.observabilityHub.setRunning(true, boundAddress: address)
-            await self.quotaPoller.start()
-            self.dailyPruneTask = Task { [observabilityHub] in
-                while !Task.isCancelled {
-                    try? await Task.sleep(for: .seconds(86_400))
-                    guard !Task.isCancelled else { break }
-                    _ = try? observabilityHub.pruneExpiredHistory()
-                }
-            }
-            return address
-        } catch {
-            let store = observabilityHub.detachStore()
-            store?.close()
-            clientPool.invalidateAndCancel()
-            webSocketPool.invalidateAndCancel()
-            try? await group.shutdownGracefully()
-            throw error
-        }
-    }
-
-    public func stop() async throws {
-        await quotaPoller.stop()
-        dailyPruneTask?.cancel()
-        dailyPruneTask = nil
-
-        let clientPool = upstreamClientPool
-        let webSocketPool = upstreamWebSocketPool
-        let channel = serverChannel
-        let group = eventLoopGroup
-
-        upstreamClientPool = nil
-        upstreamWebSocketPool = nil
-        serverChannel = nil
-        eventLoopGroup = nil
-        currentBoundAddress = nil
-        observabilityHub.setRunning(false, boundAddress: nil)
-
-        clientPool?.invalidateAndCancel()
-        webSocketPool?.invalidateAndCancel()
-        if let channel {
-            try await channel.close().get()
-        }
-        if let group {
-            try await group.shutdownGracefully()
-        }
-        let store = observabilityHub.detachStore()
-        store?.close()
     }
 }

@@ -663,6 +663,39 @@ struct LunarVibrancyIconButtonStyle: ButtonStyle {
     }
 }
 
+struct LunarToggleSwitch: View {
+    @Environment(\.colorScheme) private var colorScheme
+    @Binding var isOn: Bool
+    var isDisabled: Bool = false
+
+    var body: some View {
+        let palette = LunarPalette(colorScheme: colorScheme)
+        let offTrack = palette.isDark ? palette.meterTrack : LunarColors.mauve.opacity(0.18)
+        Button {
+            guard !isDisabled else { return }
+            withAnimation(.spring(response: 0.22, dampingFraction: 0.82)) {
+                isOn.toggle()
+            }
+        } label: {
+            ZStack(alignment: isOn ? .trailing : .leading) {
+                Capsule(style: .circular)
+                    .fill(isOn ? palette.mint : offTrack)
+                    .frame(width: 34, height: 19)
+
+                Circle()
+                    .fill(Color.white)
+                    .frame(width: 15, height: 15)
+                    .shadow(color: Color.black.opacity(0.22), radius: 1.5, y: 0.5)
+                    .padding(2)
+            }
+            .contentShape(Capsule(style: .circular))
+        }
+        .buttonStyle(.plain)
+        .disabled(isDisabled)
+        .opacity(isDisabled ? (palette.isDark ? 0.50 : 0.65) : 1.0)
+    }
+}
+
 struct LunarPillButtonStyle: ButtonStyle {
     @Environment(\.colorScheme) private var colorScheme
 
