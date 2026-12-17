@@ -9,7 +9,7 @@ struct HealthResponse: Codable, Sendable {
     let version: String
 }
 
-final class GatewayHTTPHandler: ChannelInboundHandler, @unchecked Sendable {
+final class GatewayHTTPHandler: ChannelInboundHandler, RemovableChannelHandler, @unchecked Sendable {
     typealias InboundIn = HTTPServerRequestPart
     typealias OutboundOut = HTTPServerResponsePart
 
@@ -20,6 +20,7 @@ final class GatewayHTTPHandler: ChannelInboundHandler, @unchecked Sendable {
     private let clock: any RelayClock
     private let upstreamClientPool: UpstreamHTTPClientPool
     private let observabilityHub: RelayObservabilityHub
+    private let webSocketUpgradeBox: WebSocketChannelUpgradeBox?
 
     private var config: RelayGatewayConfig {
         configBox.current
@@ -92,7 +93,8 @@ final class GatewayHTTPHandler: ChannelInboundHandler, @unchecked Sendable {
         tokenManager: ChatGPTTokenManager,
         clock: any RelayClock,
         upstreamClientPool: UpstreamHTTPClientPool,
-        observabilityHub: RelayObservabilityHub
+        observabilityHub: RelayObservabilityHub,
+        webSocketUpgradeBox: WebSocketChannelUpgradeBox? = nil
     ) {
         self.configBox = configBox
         self.healthRegistry = healthRegistry
@@ -101,6 +103,7 @@ final class GatewayHTTPHandler: ChannelInboundHandler, @unchecked Sendable {
         self.clock = clock
         self.upstreamClientPool = upstreamClientPool
         self.observabilityHub = observabilityHub
+        self.webSocketUpgradeBox = webSocketUpgradeBox
     }
 
     func channelInactive(context: ChannelHandlerContext) {
@@ -145,6 +148,31 @@ final class GatewayHTTPHandler: ChannelInboundHandler, @unchecked Sendable {
     }
 
     private func handleRequest(head: HTTPRequestHead, body: Data, channel: any Channel) {
+        if let rejection = webSocketUpgradeBox?.takeRejection() {
+            if let rawBody = rejection.rawBody, !rawBody.isEmpty {
+                Self.writeBufferedUpstreamResponse(
+                    channel: channel,
+                    statusCode: Int(rejection.status.code),
+                    headers: rejection.additionalHeaders,
+                    body: rawBody,
+                    keepAlive: false
+                )
+            } else {
+                Self.writeJSONError(
+                    channel: channel,
+                    status: rejection.status,
+                    type: rejection.type,
+                    message: rejection.message,
+                    additionalHeaders: rejection.additionalHeaders,
+                    keepAlive: false
+                )
+            }
+            return
+        }
+
+        let isUpgradeRequest = head.headers.contains(name: "Upgrade")
+        let effectiveKeepAlive = isUpgradeRequest ? false : head.isKeepAlive
+
         let router = makeRouter()
         let currentConfig = router.config
         let endpoint = router.classifyEndpoint(method: head.method, uri: head.uri)
@@ -157,7 +185,7 @@ final class GatewayHTTPHandler: ChannelInboundHandler, @unchecked Sendable {
                 status: .ok,
                 contentType: "application/json",
                 body: data,
-                keepAlive: head.isKeepAlive
+                keepAlive: effectiveKeepAlive
             )
             return
         }
@@ -177,7 +205,7 @@ final class GatewayHTTPHandler: ChannelInboundHandler, @unchecked Sendable {
                     status: .unauthorized,
                     type: "unauthorized",
                     message: "Unauthorized",
-                    keepAlive: head.isKeepAlive
+                    keepAlive: effectiveKeepAlive
                 )
                 return
             }
@@ -197,7 +225,7 @@ final class GatewayHTTPHandler: ChannelInboundHandler, @unchecked Sendable {
                 status: .ok,
                 contentType: "application/json",
                 body: data,
-                keepAlive: head.isKeepAlive
+                keepAlive: effectiveKeepAlive
             )
 
         case .models(let upstreamFilter):
@@ -211,7 +239,7 @@ final class GatewayHTTPHandler: ChannelInboundHandler, @unchecked Sendable {
                 status: .ok,
                 contentType: "application/json",
                 body: data,
-                keepAlive: head.isKeepAlive
+                keepAlive: effectiveKeepAlive
             )
 
         case .inference(let protocolKind, let isCountTokens):
@@ -228,7 +256,7 @@ final class GatewayHTTPHandler: ChannelInboundHandler, @unchecked Sendable {
                 channel: channel,
                 status: .notFound,
                 message: "Not found",
-                keepAlive: head.isKeepAlive
+                keepAlive: effectiveKeepAlive
             )
         }
     }
