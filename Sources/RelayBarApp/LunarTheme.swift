@@ -56,6 +56,29 @@ enum LunarColors {
             ? NSColor(white: 1.0, alpha: 0.48)
             : NSColor(red: 0.239, green: 0.188, blue: 0.298, alpha: 0.48)
     }
+
+    #if DEBUG
+    static let verificationDarkBarNSColor = NSColor(red: 0.12, green: 0.11, blue: 0.14, alpha: 1.0)
+    static let verificationLightBarNSColor = NSColor(red: 0.93, green: 0.94, blue: 0.96, alpha: 1.0)
+    static let verificationWallpaperDark: [Color] = [
+        Color(red: 0.12, green: 0.10, blue: 0.18),
+        Color(red: 0.24, green: 0.16, blue: 0.23),
+        Color(red: 0.11, green: 0.13, blue: 0.20),
+    ]
+    static let verificationWallpaperLight: [Color] = [
+        Color(red: 0.85, green: 0.88, blue: 0.96),
+        Color(red: 0.96, green: 0.88, blue: 0.84),
+        Color(red: 0.82, green: 0.90, blue: 0.93),
+    ]
+    static let verificationDarkPanelSurface = Color(red: 0.15, green: 0.14, blue: 0.16).opacity(0.84)
+    static let verificationLightPanelSurface = Color.white.opacity(0.80)
+    #endif
+}
+
+enum LunarCapsuleMeterTone: Sendable {
+    case gold
+    case warning
+    case danger
 }
 
 struct LunarPalette: Sendable {
@@ -134,9 +157,122 @@ struct LunarPalette: Sendable {
         LunarColors.mauveDeep
     }
 
+    var inkOnDanger: Color {
+        LunarColors.whiteInk
+    }
+
     var inkOnFilledAccent: Color {
         LunarColors.whiteInk
     }
+
+    var inkOnHero: Color {
+        LunarColors.whiteInk
+    }
+
+    var heroTextPrimary: Color {
+        Color.white.opacity(0.92)
+    }
+
+    var heroTextSecondary: Color {
+        Color.white.opacity(0.86)
+    }
+
+    var heroIconInk: Color {
+        Color.white.opacity(0.88)
+    }
+
+    var heroMeterEmptyGlyph: Color {
+        Color.white.opacity(0.68)
+    }
+
+    var heroFrostedFill: Color {
+        Color.white.opacity(0.14)
+    }
+
+    var heroSecondaryPillFill: Color {
+        Color.white.opacity(0.13)
+    }
+
+    var heroGoldPillFill: Color {
+        LunarColors.lunarYellow
+    }
+
+    var heroMeterTick: Color {
+        Color.white.opacity(0.13)
+    }
+
+    var heroMeterValuePillFill: Color {
+        Color.white.opacity(0.94)
+    }
+
+    func heroBorder(isActive: Bool) -> Color {
+        isActive ? LunarColors.lunarYellow.opacity(0.55) : Color.white.opacity(0.12)
+    }
+
+    func heroStatusDotColor(isRunning: Bool, isStreaming: Bool) -> Color {
+        if !isRunning {
+            return LunarColors.coralRed
+        }
+        return isStreaming ? LunarColors.lunarYellow : LunarColors.mintGreen
+    }
+
+    func heroMeterTone(remainingPercent: Double?, limitReached: Bool) -> LunarCapsuleMeterTone {
+        if limitReached || (remainingPercent ?? 100) <= 0.5 {
+            return .danger
+        }
+        if let remainingPercent, remainingPercent < 20 {
+            return .warning
+        }
+        return .gold
+    }
+
+    func heroMeterFillColors(for tone: LunarCapsuleMeterTone) -> [Color] {
+        switch tone {
+        case .danger:
+            return [danger, LunarColors.coralRed]
+        case .warning:
+            return [LunarColors.sunYellow, LunarColors.coralRed]
+        case .gold:
+            return [LunarColors.lunarYellow, LunarColors.sunYellow]
+        }
+    }
+
+    func meterLeadingGlyphColor(for tone: LunarCapsuleMeterTone, isFilled: Bool, onHero: Bool) -> Color {
+        guard isFilled else {
+            return onHero ? heroMeterEmptyGlyph : textSecondary
+        }
+        switch tone {
+        case .danger:
+            return inkOnDanger
+        case .gold, .warning:
+            return inkOnGold
+        }
+    }
+
+    func upstreamAccent(for upstream: UpstreamType) -> Color {
+        switch upstream {
+        case .chatGPT:
+            return accentGold
+        case .bailian:
+            return mint
+        case .openAI:
+            return isDark ? Color.white.opacity(0.74) : LunarColors.mauve
+        }
+    }
+
+    #if DEBUG
+    var verificationWallpaperColors: [Color] {
+        isDark ? LunarColors.verificationWallpaperDark : LunarColors.verificationWallpaperLight
+    }
+
+    var verificationPanelFill: Color {
+        isDark ? LunarColors.verificationDarkPanelSurface : LunarColors.verificationLightPanelSurface
+    }
+
+    var verificationPanelShadow: Color {
+        Color.black.opacity(isDark ? 0.45 : 0.18)
+    }
+    #endif
 
     var mint: Color {
         isDark ? LunarColors.mintGreen : LunarColors.mintLight
@@ -396,12 +532,13 @@ struct LunarCapsuleMeter: View {
     let valueText: String
     var onHero: Bool = true
     var height: CGFloat = 24
+    var tone: LunarCapsuleMeterTone = .gold
     var fillColors: [Color]? = nil
 
     var body: some View {
         let palette = LunarPalette(colorScheme: colorScheme)
         let clamped = fraction.map { min(1.0, max(0.0, $0)) } ?? 0.0
-        let resolvedColors = fillColors ?? [LunarColors.lunarYellow, LunarColors.sunYellow]
+        let resolvedColors = fillColors ?? palette.heroMeterFillColors(for: tone)
 
         GeometryReader { proxy in
             let width = proxy.size.width
@@ -409,6 +546,11 @@ struct LunarCapsuleMeter: View {
             let activeWidth = fraction != nil && clamped > 0
                 ? max(minFillWidth, width * clamped)
                 : 0
+            let leadingColor = palette.meterLeadingGlyphColor(
+                for: tone,
+                isFilled: activeWidth > 0,
+                onHero: onHero
+            )
 
             ZStack(alignment: .leading) {
                 Capsule(style: .circular)
@@ -419,7 +561,7 @@ struct LunarCapsuleMeter: View {
                     ForEach(0..<9, id: \.self) { _ in
                         Spacer()
                         Rectangle()
-                            .fill(onHero ? Color.white.opacity(0.13) : palette.textPrimary.opacity(0.07))
+                            .fill(onHero ? palette.heroMeterTick : palette.textPrimary.opacity(0.07))
                             .frame(width: 1, height: height * 0.34)
                     }
                     Spacer()
@@ -442,7 +584,7 @@ struct LunarCapsuleMeter: View {
                 HStack {
                     Image(systemName: leadingSystemImage)
                         .font(.system(size: 10.5, weight: .bold))
-                        .foregroundStyle(activeWidth > 0 ? palette.inkOnGold : Color.white.opacity(0.68))
+                        .foregroundStyle(leadingColor)
                         .padding(.leading, 8)
 
                     Spacer()
@@ -454,7 +596,7 @@ struct LunarCapsuleMeter: View {
                         .padding(.vertical, 2)
                         .background(
                             Capsule(style: .circular)
-                                .fill(Color.white.opacity(0.94))
+                                .fill(palette.heroMeterValuePillFill)
                         )
                         .padding(.trailing, 3)
                 }
@@ -521,6 +663,7 @@ struct LunarSlimProgressBar: View {
     }
 }
 
+// Wraps SwiftUI.State because Swift 6.4.4 CommandLineTools lacks the SwiftUIMacros plugin for @State.
 @propertyWrapper
 struct ViewState<Value>: DynamicProperty {
     private var storage: SwiftUI.State<Value>
@@ -561,9 +704,22 @@ struct LunarStatusDot: View {
         }
         .frame(width: size + 5, height: size + 5)
         .onAppear {
-            guard isPulsing else { return }
+            updatePulseAnimation(isPulsing)
+        }
+        .onChange(of: isPulsing) { _, newValue in
+            updatePulseAnimation(newValue)
+        }
+    }
+
+    private func updatePulseAnimation(_ active: Bool) {
+        if active {
+            pulse = false
             withAnimation(.easeInOut(duration: 1.05).repeatForever(autoreverses: true)) {
                 pulse = true
+            }
+        } else {
+            withAnimation(.default) {
+                pulse = false
             }
         }
     }

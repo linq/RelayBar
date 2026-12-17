@@ -176,6 +176,7 @@ enum StatusBarIconRenderer {
         }
     }
 
+    #if DEBUG
     /// Exports a high-DPI preview sheet of all monochrome template states + quota color states
     /// tinted pure white over a dark bar and pure black over a light bar.
     static func exportVerificationSheet(to url: URL) throws {
@@ -210,11 +211,11 @@ enum StatusBarIconRenderer {
         ctx.shouldAntialias = true
 
         // Top half: Dark menu bar strip (pure white template tint)
-        NSColor(red: 0.12, green: 0.11, blue: 0.14, alpha: 1.0).setFill()
+        LunarColors.verificationDarkBarNSColor.setFill()
         NSRect(x: 0, y: height / 2, width: width, height: height / 2).fill()
 
         // Bottom half: Light menu bar strip (pure black template tint)
-        NSColor(red: 0.93, green: 0.94, blue: 0.96, alpha: 1.0).setFill()
+        LunarColors.verificationLightBarNSColor.setFill()
         NSRect(x: 0, y: 0, width: width, height: height / 2).fill()
 
         let entries: [(StatusBarIconState, String, String, NSColor?)] = [
@@ -298,4 +299,5 @@ enum StatusBarIconRenderer {
         copy.isTemplate = false
         return copy
     }
+    #endif
 }

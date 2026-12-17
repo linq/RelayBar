@@ -14,9 +14,11 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         super.init()
     }
 
+    #if DEBUG
     var windowNumberForCapture: Int? {
         window?.windowNumber
     }
+    #endif
 
     func showWindow(selecting tab: MainWindowTab? = nil) {
         if let tab {

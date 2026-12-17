@@ -16,14 +16,18 @@ enum AppearanceOverride: String, Sendable {
     }
 }
 
+#if DEBUG
 enum DemoGatewayState: String, Sendable {
     case running
     case active
     case stopped
 }
+#endif
 
 struct AppLaunchOptions: Sendable {
     var appearanceOverride: AppearanceOverride?
+    var dataDirectoryPath: String?
+    #if DEBUG
     var openPanelOnLaunch: Bool
     var openWindowOnLaunch: Bool
     var initialWindowTab: MainWindowTab
@@ -32,7 +36,6 @@ struct AppLaunchOptions: Sendable {
     var demoGatewayState: DemoGatewayState
     var exportIconSheetPath: String?
     var exportSnapshotsDirectory: String?
-    var dataDirectoryPath: String?
 
     init(
         appearanceOverride: AppearanceOverride? = nil,
@@ -47,6 +50,7 @@ struct AppLaunchOptions: Sendable {
         dataDirectoryPath: String? = nil
     ) {
         self.appearanceOverride = appearanceOverride
+        self.dataDirectoryPath = dataDirectoryPath
         self.openPanelOnLaunch = openPanelOnLaunch
         self.openWindowOnLaunch = openWindowOnLaunch
         self.initialWindowTab = initialWindowTab
@@ -55,8 +59,16 @@ struct AppLaunchOptions: Sendable {
         self.demoGatewayState = demoGatewayState
         self.exportIconSheetPath = exportIconSheetPath
         self.exportSnapshotsDirectory = exportSnapshotsDirectory
+    }
+    #else
+    init(
+        appearanceOverride: AppearanceOverride? = nil,
+        dataDirectoryPath: String? = nil
+    ) {
+        self.appearanceOverride = appearanceOverride
         self.dataDirectoryPath = dataDirectoryPath
     }
+    #endif
 
     static func parse(
         arguments: [String] = CommandLine.arguments,
@@ -66,7 +78,9 @@ struct AppLaunchOptions: Sendable {
         if let envAppearance = environment["RELAYBAR_APPEARANCE"]?.lowercased() {
             appearance = AppearanceOverride(rawValue: envAppearance)
         }
+        var dataDirectoryPath: String? = environment["RELAYBAR_DATA_DIR"]
 
+        #if DEBUG
         var openPanel = environment["RELAYBAR_OPEN_PANEL"] == "1"
         var openWindow = environment["RELAYBAR_OPEN_WINDOW"] == "1"
         var initialWindowTab = environment["RELAYBAR_WINDOW_TAB"]
@@ -77,7 +91,7 @@ struct AppLaunchOptions: Sendable {
             .flatMap { DemoGatewayState(rawValue: $0.lowercased()) } ?? .active
         var exportIconSheetPath: String? = environment["RELAYBAR_EXPORT_ICON_SHEET"]
         var exportSnapshotsDirectory: String? = environment["RELAYBAR_EXPORT_SNAPSHOTS"]
-        var dataDirectoryPath: String? = environment["RELAYBAR_DATA_DIR"]
+        #endif
 
         var index = 1
         while index < arguments.count {
@@ -88,6 +102,12 @@ struct AppLaunchOptions: Sendable {
                     appearance = AppearanceOverride(rawValue: arguments[index + 1].lowercased())
                     index += 1
                 }
+            case "--data-dir":
+                if index + 1 < arguments.count {
+                    dataDirectoryPath = arguments[index + 1]
+                    index += 1
+                }
+            #if DEBUG
             case "--open-panel":
                 openPanel = true
             case "--open-window":
@@ -122,17 +142,14 @@ struct AppLaunchOptions: Sendable {
                     exportSnapshotsDirectory = arguments[index + 1]
                     index += 1
                 }
-            case "--data-dir":
-                if index + 1 < arguments.count {
-                    dataDirectoryPath = arguments[index + 1]
-                    index += 1
-                }
+            #endif
             default:
                 break
             }
             index += 1
         }
 
+        #if DEBUG
         return AppLaunchOptions(
             appearanceOverride: appearance,
             openPanelOnLaunch: openPanel,
@@ -145,9 +162,16 @@ struct AppLaunchOptions: Sendable {
             exportSnapshotsDirectory: exportSnapshotsDirectory,
             dataDirectoryPath: dataDirectoryPath
         )
+        #else
+        return AppLaunchOptions(
+            appearanceOverride: appearance,
+            dataDirectoryPath: dataDirectoryPath
+        )
+        #endif
     }
 }
 
+#if DEBUG
 enum DemoSnapshotFactory {
     static func makeSnapshot(
         fiveHourRemaining: Double?,
@@ -1117,3 +1141,4 @@ enum DemoSnapshotFactory {
         )
     }
 }
+#endif

@@ -206,6 +206,7 @@ public struct RelayPersistedConfig: Sendable, Equatable, Codable {
     public var bailianAccounts: [BailianAccountConfig]
     public var chatGPTAccounts: [ChatGPTAccountConfig]
     public var primaryAccountIDs: [UpstreamType: String]
+    public var selectedChatGPTAccountID: String?
     public var defaultUpstreams: ProtocolDefaultUpstreams
     public var routingRules: [ModelRoutingRule]
 
@@ -220,6 +221,7 @@ public struct RelayPersistedConfig: Sendable, Equatable, Codable {
         bailianAccounts: [BailianAccountConfig] = [],
         chatGPTAccounts: [ChatGPTAccountConfig] = [],
         primaryAccountIDs: [UpstreamType: String] = [:],
+        selectedChatGPTAccountID: String? = nil,
         defaultUpstreams: ProtocolDefaultUpstreams = ProtocolDefaultUpstreams(),
         routingRules: [ModelRoutingRule] = []
     ) {
@@ -233,6 +235,7 @@ public struct RelayPersistedConfig: Sendable, Equatable, Codable {
         self.bailianAccounts = bailianAccounts
         self.chatGPTAccounts = chatGPTAccounts
         self.primaryAccountIDs = primaryAccountIDs
+        self.selectedChatGPTAccountID = selectedChatGPTAccountID
         self.defaultUpstreams = defaultUpstreams
         self.routingRules = routingRules
     }
@@ -300,6 +303,7 @@ public struct RelayGatewayConfig: Sendable, Equatable {
     public var bailianAccounts: [BailianAccountConfig]
     public var chatGPTAccounts: [ChatGPTAccountConfig]
     public var primaryAccountIDs: [UpstreamType: String]
+    public var selectedChatGPTAccountID: String?
     public var defaultProxyMode: UpstreamProxyMode
     public var upstreamProxyOverrides: [UpstreamType: UpstreamProxyMode]
     public var defaultUpstreams: ProtocolDefaultUpstreams
@@ -346,6 +350,7 @@ public struct RelayGatewayConfig: Sendable, Equatable {
         }
         self.bailianAccounts = []
         self.chatGPTAccounts = []
+        self.selectedChatGPTAccountID = nil
         self.defaultProxyMode = .systemDefault
         self.upstreamProxyOverrides = [:]
         self.defaultUpstreams = ProtocolDefaultUpstreams()
@@ -373,6 +378,7 @@ public struct RelayGatewayConfig: Sendable, Equatable {
         self.bailianAccounts = persisted.bailianAccounts
         self.chatGPTAccounts = persisted.chatGPTAccounts
         self.primaryAccountIDs = persisted.primaryAccountIDs
+        self.selectedChatGPTAccountID = persisted.selectedChatGPTAccountID
         self.defaultProxyMode = persisted.defaultProxyMode
         self.upstreamProxyOverrides = persisted.upstreamProxyOverrides
         self.defaultUpstreams = persisted.defaultUpstreams
@@ -397,6 +403,7 @@ public struct RelayGatewayConfig: Sendable, Equatable {
             bailianAccounts: bailianAccounts,
             chatGPTAccounts: chatGPTAccounts,
             primaryAccountIDs: primaryAccountIDs,
+            selectedChatGPTAccountID: selectedChatGPTAccountID,
             defaultUpstreams: defaultUpstreams,
             routingRules: routingRules
         )

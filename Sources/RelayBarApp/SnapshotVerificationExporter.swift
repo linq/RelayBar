@@ -1,3 +1,4 @@
+#if DEBUG
 import AppKit
 import RelayCore
 import SwiftUI
@@ -97,6 +98,22 @@ enum SnapshotVerificationExporter {
             colorScheme: .light,
             tab: .overview,
             overviewRange: .today
+        )
+        try exportMainWindow(
+            name: "window-overview-dark-danger.png",
+            directory: directory,
+            colorScheme: .dark,
+            tab: .overview,
+            overviewRange: .today,
+            demoFiveHourQuota: 0.4
+        )
+        try exportMainWindow(
+            name: "window-overview-light-danger.png",
+            directory: directory,
+            colorScheme: .light,
+            tab: .overview,
+            overviewRange: .today,
+            demoFiveHourQuota: 0.4
         )
         try exportMainWindow(
             name: "window-overview-dark-30d.png",
@@ -246,21 +263,11 @@ enum SnapshotVerificationExporter {
             onQuit: {},
             onContentHeightChange: { _ in }
         )
-        let isDark = colorScheme == .dark
+        let palette = LunarPalette(colorScheme: colorScheme)
         let backdrop = ZStack {
             // Patterned desktop-like wallpaper preview behind the continuous squircle vibrancy card
             LinearGradient(
-                colors: isDark
-                    ? [
-                        Color(red: 0.12, green: 0.10, blue: 0.18),
-                        Color(red: 0.24, green: 0.16, blue: 0.23),
-                        Color(red: 0.11, green: 0.13, blue: 0.20),
-                    ]
-                    : [
-                        Color(red: 0.85, green: 0.88, blue: 0.96),
-                        Color(red: 0.96, green: 0.88, blue: 0.84),
-                        Color(red: 0.82, green: 0.90, blue: 0.93),
-                    ],
+                colors: palette.verificationWallpaperColors,
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )
@@ -268,14 +275,10 @@ enum SnapshotVerificationExporter {
             panelView
                 .background(
                     RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .fill(
-                            isDark
-                                ? Color(red: 0.15, green: 0.14, blue: 0.16).opacity(0.84)
-                                : Color.white.opacity(0.80)
-                        )
+                        .fill(palette.verificationPanelFill)
                 )
                 .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                .shadow(color: Color.black.opacity(isDark ? 0.45 : 0.18), radius: 22, y: 12)
+                .shadow(color: palette.verificationPanelShadow, radius: 22, y: 12)
                 .padding(28)
         }
         .environment(\.colorScheme, colorScheme)
@@ -289,6 +292,7 @@ enum SnapshotVerificationExporter {
         colorScheme: ColorScheme,
         tab: MainWindowTab = .overview,
         overviewRange: MetricsTimeRange = .today,
+        demoFiveHourQuota: Double = 82,
         logFilter: RequestLogFilter? = nil,
         selectedRecordID: String? = nil,
         providerTab: UpstreamType? = nil,
@@ -301,7 +305,7 @@ enum SnapshotVerificationExporter {
                 openWindowOnLaunch: false,
                 initialWindowTab: tab,
                 useDemoData: true,
-                demoFiveHourQuota: 82,
+                demoFiveHourQuota: demoFiveHourQuota,
                 demoGatewayState: .active,
                 exportIconSheetPath: nil,
                 exportSnapshotsDirectory: nil
@@ -375,3 +379,4 @@ enum SnapshotVerificationExporter {
         try data.write(to: url)
     }
 }
+#endif

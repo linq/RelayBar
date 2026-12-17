@@ -138,7 +138,12 @@ final class ChatGPTQuotaRegistry: @unchecked Sendable {
         var onChange: (@Sendable () -> Void)?
     }
 
-    private let state = OSAllocatedUnfairLock<State>(initialState: State())
+    private let state: OSAllocatedUnfairLock<State>
+
+    init(selectedAccountID: String? = nil) {
+        let normalized = (selectedAccountID?.isEmpty == false) ? selectedAccountID : nil
+        self.state = OSAllocatedUnfairLock(initialState: State(selectedAccountID: normalized))
+    }
 
     func setOnChange(_ handler: (@Sendable () -> Void)?) {
         state.withLock { $0.onChange = handler }

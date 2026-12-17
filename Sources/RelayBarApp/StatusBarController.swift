@@ -44,10 +44,12 @@ final class StatusBarController: NSObject {
         button.toolTip = makeTooltip()
     }
 
+    #if DEBUG
     func openPanelForVerification() {
         guard let button = statusItem.button else { return }
         panelController.show(relativeTo: button, activateKey: false)
     }
+    #endif
 
     // MARK: - Button & Menu Handling
 

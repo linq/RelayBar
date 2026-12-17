@@ -25,17 +25,20 @@ final class RelayObservabilityHub: @unchecked Sendable {
 
     private let clock: any RelayClock
     private let calendar: Calendar
+    private let metricsDatabaseURL: URL?
     private let state: OSAllocatedUnfairLock<RuntimeState>
 
     init(
         host: String,
         version: String,
         retentionDays: Int = 90,
+        metricsDatabaseURL: URL? = nil,
         clock: any RelayClock,
         calendar: Calendar = .current
     ) {
         self.clock = clock
         self.calendar = calendar
+        self.metricsDatabaseURL = metricsDatabaseURL
         self.state = OSAllocatedUnfairLock(
             initialState: RuntimeState(
                 host: host,
@@ -177,28 +180,25 @@ final class RelayObservabilityHub: @unchecked Sendable {
 
     func queryRequestHistory(limit: Int = 100) throws -> [RequestMetricRecord] {
         pruneExpiredIfDue()
-        guard let store = state.withLock({ $0.store }) else {
-            return []
-        }
-        return try store.fetchRecent(limit: limit)
+        return try withReadableStore { store in
+            try store.fetchRecent(limit: limit)
+        } ?? []
     }
 
     func overviewMetrics(range: MetricsTimeRange) throws -> OverviewMetricsSummary {
         pruneExpiredIfDue()
         let now = clock.now
-        guard let store = state.withLock({ $0.store }) else {
-            return .empty(for: range, generatedAt: now)
-        }
-        return try store.overviewMetrics(range: range, now: now, calendar: calendar)
+        return try withReadableStore { store in
+            try store.overviewMetrics(range: range, now: now, calendar: calendar)
+        } ?? .empty(for: range, generatedAt: now)
     }
 
     func queryRequestHistory(filter: RequestLogFilter) throws -> RequestHistoryQueryResult {
         pruneExpiredIfDue()
         let now = clock.now
-        guard let store = state.withLock({ $0.store }) else {
-            return .empty
-        }
-        return try store.queryHistory(filter: filter, now: now, calendar: calendar)
+        return try withReadableStore { store in
+            try store.queryHistory(filter: filter, now: now, calendar: calendar)
+        } ?? .empty
     }
 
     var hasAttachedStore: Bool {
@@ -230,6 +230,13 @@ final class RelayObservabilityHub: @unchecked Sendable {
         if let store = meta.store {
             recent = (try? store.fetchRecent(limit: recentLimit)) ?? []
             summary = (try? store.todaySummary(startOfDay: startOfDay, endOfDay: endOfDay)) ?? .empty
+        } else if let dbURL = metricsDatabaseURL,
+                  FileManager.default.fileExists(atPath: dbURL.path),
+                  let fallbackStore = try? SQLiteMetricsStore(databaseURL: dbURL)
+        {
+            defer { fallbackStore.close() }
+            recent = (try? fallbackStore.fetchRecent(limit: recentLimit)) ?? []
+            summary = (try? fallbackStore.todaySummary(startOfDay: startOfDay, endOfDay: endOfDay)) ?? .empty
         } else {
             recent = []
             summary = .empty
@@ -270,6 +277,20 @@ final class RelayObservabilityHub: @unchecked Sendable {
                 }
             }
         }
+    }
+
+    private func withReadableStore<T>(_ body: (SQLiteMetricsStore) throws -> T) throws -> T? {
+        if let attached = state.withLock({ $0.store }) {
+            return try body(attached)
+        }
+        guard let dbURL = metricsDatabaseURL,
+              FileManager.default.fileExists(atPath: dbURL.path)
+        else {
+            return nil
+        }
+        let fallback = try SQLiteMetricsStore(databaseURL: dbURL)
+        defer { fallback.close() }
+        return try body(fallback)
     }
 
     private func pruneExpiredIfDue() {
