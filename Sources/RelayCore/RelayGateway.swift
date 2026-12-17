@@ -11,20 +11,32 @@ public enum RelayGatewayError: Error, Sendable, Equatable {
 public actor RelayGateway {
     private let config: RelayGatewayConfig
     private let clock: any RelayClock
+    private let calendar: Calendar
     private let urlSessionConfiguration: URLSessionConfiguration?
+    private let observabilityHub: RelayObservabilityHub
     private var upstreamClient: UpstreamHTTPClient?
     private var eventLoopGroup: MultiThreadedEventLoopGroup?
     private var serverChannel: (any Channel)?
     private var currentBoundAddress: BoundAddress?
+    private var dailyPruneTask: Task<Void, Never>?
 
     public init(
         config: RelayGatewayConfig = RelayGatewayConfig(),
         clock: any RelayClock = SystemRelayClock(),
+        calendar: Calendar = .current,
         urlSessionConfiguration: URLSessionConfiguration? = nil
     ) {
         self.config = config
         self.clock = clock
+        self.calendar = calendar
         self.urlSessionConfiguration = urlSessionConfiguration
+        self.observabilityHub = RelayObservabilityHub(
+            host: config.host,
+            version: config.version,
+            retentionDays: config.retentionDays,
+            clock: clock,
+            calendar: calendar
+        )
     }
 
     public var boundAddress: BoundAddress? {
@@ -35,10 +47,30 @@ public actor RelayGateway {
         serverChannel != nil
     }
 
+    public func statusSnapshot(recentLimit: Int = 20) -> RelayStatusSnapshot {
+        observabilityHub.statusSnapshot(recentLimit: recentLimit)
+    }
+
+    public func statusStream(recentLimit: Int = 20) -> AsyncStream<RelayStatusSnapshot> {
+        observabilityHub.statusStream(recentLimit: recentLimit)
+    }
+
+    public func queryRequestHistory(limit: Int = 100) throws -> [RequestMetricRecord] {
+        try observabilityHub.queryRequestHistory(limit: limit)
+    }
+
+    public func clearHistory() throws {
+        try observabilityHub.clearHistory()
+    }
+
     public func start() async throws -> BoundAddress {
         guard serverChannel == nil else {
             throw RelayGatewayError.alreadyRunning
         }
+
+        let dbURL = config.dataDirectory.appendingPathComponent("metrics.sqlite")
+        let metricsStore = try SQLiteMetricsStore(databaseURL: dbURL)
+        observabilityHub.attachStore(metricsStore)
 
         // Default configuration automatically inherits macOS system proxy settings.
         let sessionConfig = urlSessionConfiguration ?? URLSessionConfiguration.default
@@ -47,6 +79,7 @@ public actor RelayGateway {
 
         let config = self.config
         let clock = self.clock
+        let observabilityHub = self.observabilityHub
 
         let bootstrap = ServerBootstrap(group: group)
             .serverChannelOption(.backlog, value: 256)
@@ -57,7 +90,8 @@ public actor RelayGateway {
                         GatewayHTTPHandler(
                             config: config,
                             clock: clock,
-                            upstreamClient: client
+                            upstreamClient: client,
+                            observabilityHub: observabilityHub
                         )
                     )
                 }
@@ -76,8 +110,18 @@ public actor RelayGateway {
             self.serverChannel = channel
             let address = BoundAddress(host: config.host, port: port)
             self.currentBoundAddress = address
+            self.observabilityHub.setRunning(true, boundAddress: address)
+            self.dailyPruneTask = Task { [observabilityHub] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(86_400))
+                    guard !Task.isCancelled else { break }
+                    _ = try? observabilityHub.pruneExpiredHistory()
+                }
+            }
             return address
         } catch {
+            let store = observabilityHub.detachStore()
+            store?.close()
             client.invalidateAndCancel()
             try? await group.shutdownGracefully()
             throw error
@@ -85,6 +129,9 @@ public actor RelayGateway {
     }
 
     public func stop() async throws {
+        dailyPruneTask?.cancel()
+        dailyPruneTask = nil
+
         let client = upstreamClient
         let channel = serverChannel
         let group = eventLoopGroup
@@ -93,6 +140,7 @@ public actor RelayGateway {
         serverChannel = nil
         eventLoopGroup = nil
         currentBoundAddress = nil
+        observabilityHub.setRunning(false, boundAddress: nil)
 
         client?.invalidateAndCancel()
         if let channel {
@@ -101,5 +149,7 @@ public actor RelayGateway {
         if let group {
             try await group.shutdownGracefully()
         }
+        let store = observabilityHub.detachStore()
+        store?.close()
     }
 }

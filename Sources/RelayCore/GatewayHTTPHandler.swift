@@ -15,15 +15,16 @@ final class GatewayHTTPHandler: ChannelInboundHandler, @unchecked Sendable {
     private let config: RelayGatewayConfig
     private let clock: any RelayClock
     private let upstreamClient: UpstreamHTTPClient
+    private let observabilityHub: RelayObservabilityHub
 
-    private struct ActiveTaskState {
+    private struct ActiveRequest {
         var task: URLSessionDataTask?
-        var finished = false
+        let observer: ChatCompletionsMetricsObserver
     }
 
     private var requestHead: HTTPRequestHead?
     private var requestBody = Data()
-    private let activeUpstreamTask = OSAllocatedUnfairLock<ActiveTaskState>(initialState: ActiveTaskState())
+    private let activeRequests = OSAllocatedUnfairLock<[String: ActiveRequest]>(initialState: [:])
 
     private static let hopByHopHeaders: Set<String> = [
         "connection",
@@ -39,21 +40,34 @@ final class GatewayHTTPHandler: ChannelInboundHandler, @unchecked Sendable {
     init(
         config: RelayGatewayConfig,
         clock: any RelayClock,
-        upstreamClient: UpstreamHTTPClient
+        upstreamClient: UpstreamHTTPClient,
+        observabilityHub: RelayObservabilityHub
     ) {
         self.config = config
         self.clock = clock
         self.upstreamClient = upstreamClient
+        self.observabilityHub = observabilityHub
     }
 
     func channelInactive(context: ChannelHandlerContext) {
-        let task = activeUpstreamTask.withLock { state -> URLSessionDataTask? in
-            let existing = state.task
-            state.task = nil
-            state.finished = true
-            return existing
+        let remaining = activeRequests.withLock { requests -> [ActiveRequest] in
+            let values = Array(requests.values)
+            requests.removeAll()
+            return values
         }
-        task?.cancel()
+        let now = clock.now
+        let secrets = configuredSecrets()
+        for active in remaining {
+            active.task?.cancel()
+            if let record = active.observer.finalizeIfNeeded(
+                completedAt: now,
+                fallbackStatusCode: nil,
+                explicitErrorMessage: "Client disconnected",
+                knownSecrets: secrets
+            ) {
+                observabilityHub.completeRequest(record)
+            }
+        }
         context.fireChannelInactive()
     }
 
@@ -104,8 +118,23 @@ final class GatewayHTTPHandler: ChannelInboundHandler, @unchecked Sendable {
             }
         }
 
+        if head.method == .GET && path == "/relay/status" {
+            let snapshot = observabilityHub.statusSnapshot()
+            let encoder = JSONEncoder()
+            encoder.dateEncodingStrategy = .iso8601
+            let data = (try? encoder.encode(snapshot)) ?? Data("{}".utf8)
+            Self.writeSimpleResponse(
+                channel: channel,
+                status: .ok,
+                contentType: "application/json",
+                body: data,
+                keepAlive: head.isKeepAlive
+            )
+            return
+        }
+
         if head.method == .POST && path == "/v1/chat/completions" {
-            forwardToOpenAI(head: head, body: body, channel: channel)
+            forwardToOpenAI(head: head, body: body, path: path, channel: channel)
             return
         }
 
@@ -117,8 +146,21 @@ final class GatewayHTTPHandler: ChannelInboundHandler, @unchecked Sendable {
         )
     }
 
-    private func forwardToOpenAI(head: HTTPRequestHead, body: Data, channel: any Channel) {
+    private func forwardToOpenAI(head: HTTPRequestHead, body: Data, path: String, channel: any Channel) {
+        let inspected = ChatCompletionsRequestInspector.inspectAndPrepare(body: body)
+        let requestID = UUID().uuidString
+        let startedAt = clock.now
+
         guard let upstream = config.openAIUpstream else {
+            recordGatewayError(
+                requestID: requestID,
+                startedAt: startedAt,
+                inspected: inspected,
+                path: path,
+                accountID: "unconfigured",
+                statusCode: 503,
+                message: "No OpenAI upstream configured"
+            )
             Self.writeJSONError(
                 channel: channel,
                 status: .serviceUnavailable,
@@ -129,6 +171,15 @@ final class GatewayHTTPHandler: ChannelInboundHandler, @unchecked Sendable {
         }
 
         guard let targetURL = Self.resolveUpstreamURL(baseURL: upstream.baseURL, uri: head.uri) else {
+            recordGatewayError(
+                requestID: requestID,
+                startedAt: startedAt,
+                inspected: inspected,
+                path: path,
+                accountID: upstream.accountID,
+                statusCode: 502,
+                message: "Invalid upstream URL"
+            )
             Self.writeJSONError(
                 channel: channel,
                 status: .badGateway,
@@ -138,9 +189,23 @@ final class GatewayHTTPHandler: ChannelInboundHandler, @unchecked Sendable {
             return
         }
 
+        let inFlight = InFlightRequestSnapshot(
+            id: requestID,
+            startedAt: startedAt,
+            protocolKind: .openAIChatCompletions,
+            transport: .http,
+            isStreaming: inspected.isStreaming,
+            route: path,
+            upstreamType: .openAI,
+            accountID: upstream.accountID,
+            requestedModel: inspected.model
+        )
+        let observer = ChatCompletionsMetricsObserver(metadata: inFlight)
+        observabilityHub.beginRequest(inFlight)
+
         var upstreamRequest = URLRequest(url: targetURL)
         upstreamRequest.httpMethod = head.method.rawValue
-        upstreamRequest.httpBody = body
+        upstreamRequest.httpBody = inspected.forwardedBody
 
         for (name, value) in head.headers {
             let lower = name.lowercased()
@@ -158,15 +223,22 @@ final class GatewayHTTPHandler: ChannelInboundHandler, @unchecked Sendable {
 
         let keepAlive = head.isKeepAlive
         let headWritten = OSAllocatedUnfairLock<Bool>(initialState: false)
-        let activeTaskBox = self.activeUpstreamTask
-        activeTaskBox.withLock { state in
-            state.task = nil
-            state.finished = false
+        let activeRequestsBox = self.activeRequests
+        let clock = self.clock
+        let observabilityHub = self.observabilityHub
+        let knownSecrets = configuredSecrets()
+
+        activeRequestsBox.withLock { requests in
+            requests[requestID] = ActiveRequest(task: nil, observer: observer)
         }
 
         let task = upstreamClient.stream(
             request: upstreamRequest,
             onHead: { httpResponse in
+                observer.recordHead(
+                    statusCode: httpResponse.statusCode,
+                    contentType: httpResponse.value(forHTTPHeaderField: "Content-Type")
+                )
                 headWritten.withLock { $0 = true }
                 let status = HTTPResponseStatus(statusCode: httpResponse.statusCode)
                 var responseHeaders = HTTPHeaders()
@@ -196,6 +268,7 @@ final class GatewayHTTPHandler: ChannelInboundHandler, @unchecked Sendable {
                 }
             },
             onChunk: { chunk in
+                observer.consumeChunk(chunk, at: clock.now)
                 channel.eventLoop.execute {
                     var buffer = channel.allocator.buffer(capacity: chunk.count)
                     buffer.writeBytes(chunk)
@@ -203,17 +276,35 @@ final class GatewayHTTPHandler: ChannelInboundHandler, @unchecked Sendable {
                 }
             },
             onComplete: { error in
-                activeTaskBox.withLock { state in
-                    state.task = nil
-                    state.finished = true
+                activeRequestsBox.withLock { requests in
+                    _ = requests.removeValue(forKey: requestID)
                 }
+
+                let completedAt = clock.now
+                let errorStatus: HTTPResponseStatus? = {
+                    guard let error else { return nil }
+                    if let urlError = error as? URLError, urlError.code == .timedOut {
+                        return .gatewayTimeout
+                    }
+                    return .badGateway
+                }()
+
+                if let record = observer.finalizeIfNeeded(
+                    completedAt: completedAt,
+                    fallbackStatusCode: errorStatus.map { Int($0.code) },
+                    transportError: error,
+                    knownSecrets: knownSecrets
+                ) {
+                    observabilityHub.completeRequest(record)
+                }
+
                 channel.eventLoop.execute {
                     let alreadySentHead = headWritten.withLock { $0 }
                     if let error {
                         if !alreadySentHead {
                             Self.writeJSONError(
                                 channel: channel,
-                                status: .badGateway,
+                                status: errorStatus ?? .badGateway,
                                 message: "Upstream request failed: \(error.localizedDescription)",
                                 keepAlive: keepAlive
                             )
@@ -228,11 +319,57 @@ final class GatewayHTTPHandler: ChannelInboundHandler, @unchecked Sendable {
             }
         )
 
-        activeTaskBox.withLock { state in
-            if !state.finished {
-                state.task = task
+        activeRequestsBox.withLock { requests in
+            if var active = requests[requestID] {
+                active.task = task
+                requests[requestID] = active
             }
         }
+    }
+
+    private func recordGatewayError(
+        requestID: String,
+        startedAt: Date,
+        inspected: InspectedChatRequest,
+        path: String,
+        accountID: String,
+        statusCode: Int,
+        message: String
+    ) {
+        let sanitized = ErrorSummarySanitizer.sanitize(message, knownSecrets: configuredSecrets())
+        let record = RequestMetricRecord(
+            id: requestID,
+            createdAt: startedAt,
+            protocolKind: .openAIChatCompletions,
+            transport: .http,
+            isStreaming: inspected.isStreaming,
+            route: path,
+            upstreamType: .openAI,
+            accountID: accountID,
+            requestedModel: inspected.model,
+            mappedModel: inspected.model,
+            statusCode: statusCode,
+            inputTokens: nil,
+            outputTokens: nil,
+            cachedTokens: nil,
+            ttftMs: nil,
+            durationMs: max(0, clock.now.timeIntervalSince(startedAt) * 1000.0),
+            tokensPerSecond: nil,
+            tokensPerSecondBasis: nil,
+            errorSummary: sanitized
+        )
+        observabilityHub.completeRequest(record)
+    }
+
+    private func configuredSecrets() -> [String] {
+        var secrets: [String] = []
+        if let upstreamKey = config.openAIUpstream?.apiKey, !upstreamKey.isEmpty {
+            secrets.append(upstreamKey)
+        }
+        if let localToken = config.localBearerToken, !localToken.isEmpty {
+            secrets.append(localToken)
+        }
+        return secrets
     }
 
     static func resolveUpstreamURL(baseURL: URL, uri: String) -> URL? {

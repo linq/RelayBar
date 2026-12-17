@@ -3,6 +3,7 @@ import RelayCore
 
 final class TestGatewayEnvironment: @unchecked Sendable {
     let tempDirectory: URL
+    let ownsTempDirectory: Bool
     let clock: ManualClock
     let stubUpstream: StubHTTPServer
     let gateway: RelayGateway
@@ -11,12 +12,14 @@ final class TestGatewayEnvironment: @unchecked Sendable {
 
     private init(
         tempDirectory: URL,
+        ownsTempDirectory: Bool,
         clock: ManualClock,
         stubUpstream: StubHTTPServer,
         gateway: RelayGateway,
         address: BoundAddress
     ) {
         self.tempDirectory = tempDirectory
+        self.ownsTempDirectory = ownsTempDirectory
         self.clock = clock
         self.stubUpstream = stubUpstream
         self.gateway = gateway
@@ -31,13 +34,22 @@ final class TestGatewayEnvironment: @unchecked Sendable {
         localBearerToken: String? = nil,
         openAIAPIKey: String = "sk-test-upstream-key",
         includeUpstream: Bool = true,
+        clock: ManualClock = ManualClock(),
+        dataDirectory: URL? = nil,
+        retentionDays: Int = 90,
+        upstreamSessionConfiguration: URLSessionConfiguration? = nil,
         upstreamHandler: @escaping StubHTTPServer.Handler = StubHTTPServer.defaultHandler
     ) async throws -> TestGatewayEnvironment {
-        let tempDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("relaybar-tests-\(UUID().uuidString)", isDirectory: true)
+        let ownsTempDirectory = (dataDirectory == nil)
+        let tempDir: URL
+        if let dataDirectory {
+            tempDir = dataDirectory
+        } else {
+            tempDir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("relaybar-tests-\(UUID().uuidString)", isDirectory: true)
+        }
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
 
-        let clock = ManualClock()
         let stubUpstream = StubHTTPServer(handler: upstreamHandler)
         try await stubUpstream.start()
 
@@ -50,14 +62,20 @@ final class TestGatewayEnvironment: @unchecked Sendable {
             port: 0,
             localBearerToken: localBearerToken,
             openAIUpstream: upstreamConfig,
-            dataDirectory: tempDir
+            dataDirectory: tempDir,
+            retentionDays: retentionDays
         )
 
-        let gateway = RelayGateway(config: config, clock: clock)
+        let gateway = RelayGateway(
+            config: config,
+            clock: clock,
+            urlSessionConfiguration: upstreamSessionConfiguration
+        )
         let address = try await gateway.start()
 
         return TestGatewayEnvironment(
             tempDirectory: tempDir,
+            ownsTempDirectory: ownsTempDirectory,
             clock: clock,
             stubUpstream: stubUpstream,
             gateway: gateway,
@@ -69,13 +87,19 @@ final class TestGatewayEnvironment: @unchecked Sendable {
         clientSession.invalidateAndCancel()
         try? await gateway.stop()
         try? await stubUpstream.stop()
-        try? FileManager.default.removeItem(at: tempDirectory)
+        if ownsTempDirectory {
+            try? FileManager.default.removeItem(at: tempDirectory)
+        }
     }
 
     static func withEnvironment<T>(
         localBearerToken: String? = nil,
         openAIAPIKey: String = "sk-test-upstream-key",
         includeUpstream: Bool = true,
+        clock: ManualClock = ManualClock(),
+        dataDirectory: URL? = nil,
+        retentionDays: Int = 90,
+        upstreamSessionConfiguration: URLSessionConfiguration? = nil,
         upstreamHandler: @escaping StubHTTPServer.Handler = StubHTTPServer.defaultHandler,
         body: (TestGatewayEnvironment) async throws -> T
     ) async throws -> T {
@@ -83,6 +107,10 @@ final class TestGatewayEnvironment: @unchecked Sendable {
             localBearerToken: localBearerToken,
             openAIAPIKey: openAIAPIKey,
             includeUpstream: includeUpstream,
+            clock: clock,
+            dataDirectory: dataDirectory,
+            retentionDays: retentionDays,
+            upstreamSessionConfiguration: upstreamSessionConfiguration,
             upstreamHandler: upstreamHandler
         )
         do {

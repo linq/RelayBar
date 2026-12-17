@@ -1,0 +1,247 @@
+import Foundation
+
+public enum RelayProtocol: String, Sendable, Codable, Equatable {
+    case openAIChatCompletions = "openai_chat_completions"
+    case openAIResponses = "openai_responses"
+    case anthropicMessages = "anthropic_messages"
+}
+
+public enum RelayTransport: String, Sendable, Codable, Equatable {
+    case http = "http"
+    case websocket = "websocket"
+}
+
+public enum UpstreamType: String, Sendable, Codable, Equatable {
+    case openAI = "openai"
+    case chatGPT = "chatgpt"
+    case bailian = "bailian"
+}
+
+public enum TokensPerSecondBasis: String, Sendable, Codable, Equatable {
+    case generationWindow = "generation_window"
+    case totalDurationFallback = "total_duration_fallback"
+    case nonStreamingTotalDuration = "non_streaming_total_duration"
+}
+
+public struct InFlightRequestSnapshot: Sendable, Codable, Equatable, Identifiable {
+    public let id: String
+    public let startedAt: Date
+    public let protocolKind: RelayProtocol
+    public let transport: RelayTransport
+    public let isStreaming: Bool
+    public let route: String
+    public let upstreamType: UpstreamType
+    public let accountID: String
+    public let requestedModel: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case startedAt = "started_at"
+        case protocolKind = "protocol"
+        case transport
+        case isStreaming = "is_streaming"
+        case route
+        case upstreamType = "upstream_type"
+        case accountID = "account_id"
+        case requestedModel = "requested_model"
+    }
+
+    public init(
+        id: String,
+        startedAt: Date,
+        protocolKind: RelayProtocol,
+        transport: RelayTransport,
+        isStreaming: Bool,
+        route: String,
+        upstreamType: UpstreamType,
+        accountID: String,
+        requestedModel: String?
+    ) {
+        self.id = id
+        self.startedAt = startedAt
+        self.protocolKind = protocolKind
+        self.transport = transport
+        self.isStreaming = isStreaming
+        self.route = route
+        self.upstreamType = upstreamType
+        self.accountID = accountID
+        self.requestedModel = requestedModel
+    }
+}
+
+public struct RequestMetricRecord: Sendable, Codable, Equatable, Identifiable {
+    public let id: String
+    public let createdAt: Date
+    public let protocolKind: RelayProtocol
+    public let transport: RelayTransport
+    public let isStreaming: Bool
+    public let route: String
+    public let upstreamType: UpstreamType
+    public let accountID: String
+    public let requestedModel: String?
+    public let mappedModel: String?
+    public let statusCode: Int?
+    public let inputTokens: Int?
+    public let outputTokens: Int?
+    public let cachedTokens: Int?
+    public let ttftMs: Double?
+    public let durationMs: Double
+    public let tokensPerSecond: Double?
+    public let tokensPerSecondBasis: TokensPerSecondBasis?
+    public let errorSummary: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case createdAt = "created_at"
+        case protocolKind = "protocol"
+        case transport
+        case isStreaming = "is_streaming"
+        case route
+        case upstreamType = "upstream_type"
+        case accountID = "account_id"
+        case requestedModel = "requested_model"
+        case mappedModel = "mapped_model"
+        case statusCode = "status_code"
+        case inputTokens = "input_tokens"
+        case outputTokens = "output_tokens"
+        case cachedTokens = "cached_tokens"
+        case ttftMs = "ttft_ms"
+        case durationMs = "duration_ms"
+        case tokensPerSecond = "tokens_per_second"
+        case tokensPerSecondBasis = "tokens_per_second_basis"
+        case errorSummary = "error_summary"
+    }
+
+    public init(
+        id: String,
+        createdAt: Date,
+        protocolKind: RelayProtocol,
+        transport: RelayTransport,
+        isStreaming: Bool,
+        route: String,
+        upstreamType: UpstreamType,
+        accountID: String,
+        requestedModel: String?,
+        mappedModel: String?,
+        statusCode: Int?,
+        inputTokens: Int?,
+        outputTokens: Int?,
+        cachedTokens: Int?,
+        ttftMs: Double?,
+        durationMs: Double,
+        tokensPerSecond: Double?,
+        tokensPerSecondBasis: TokensPerSecondBasis? = nil,
+        errorSummary: String?
+    ) {
+        self.id = id
+        self.createdAt = createdAt
+        self.protocolKind = protocolKind
+        self.transport = transport
+        self.isStreaming = isStreaming
+        self.route = route
+        self.upstreamType = upstreamType
+        self.accountID = accountID
+        self.requestedModel = requestedModel
+        self.mappedModel = mappedModel
+        self.statusCode = statusCode
+        self.inputTokens = inputTokens
+        self.outputTokens = outputTokens
+        self.cachedTokens = cachedTokens
+        self.ttftMs = ttftMs
+        self.durationMs = durationMs
+        self.tokensPerSecond = tokensPerSecond
+        self.tokensPerSecondBasis = tokensPerSecondBasis
+        self.errorSummary = errorSummary
+    }
+
+    public var isSuccess: Bool {
+        guard errorSummary == nil, let statusCode else { return false }
+        return (200..<400).contains(statusCode)
+    }
+}
+
+public struct TodayMetricsSummary: Sendable, Codable, Equatable {
+    public let requestCount: Int
+    public let successCount: Int
+    public let errorCount: Int
+    public let inputTokens: Int
+    public let outputTokens: Int
+    public let cachedTokens: Int
+    public let averageTTFTMs: Double?
+    public let averageTokensPerSecond: Double?
+
+    enum CodingKeys: String, CodingKey {
+        case requestCount = "request_count"
+        case successCount = "success_count"
+        case errorCount = "error_count"
+        case inputTokens = "input_tokens"
+        case outputTokens = "output_tokens"
+        case cachedTokens = "cached_tokens"
+        case averageTTFTMs = "average_ttft_ms"
+        case averageTokensPerSecond = "average_tokens_per_second"
+    }
+
+    public init(
+        requestCount: Int = 0,
+        successCount: Int = 0,
+        errorCount: Int = 0,
+        inputTokens: Int = 0,
+        outputTokens: Int = 0,
+        cachedTokens: Int = 0,
+        averageTTFTMs: Double? = nil,
+        averageTokensPerSecond: Double? = nil
+    ) {
+        self.requestCount = requestCount
+        self.successCount = successCount
+        self.errorCount = errorCount
+        self.inputTokens = inputTokens
+        self.outputTokens = outputTokens
+        self.cachedTokens = cachedTokens
+        self.averageTTFTMs = averageTTFTMs
+        self.averageTokensPerSecond = averageTokensPerSecond
+    }
+
+    public static let empty = TodayMetricsSummary()
+}
+
+public struct RelayStatusSnapshot: Sendable, Codable, Equatable {
+    public let isRunning: Bool
+    public let host: String
+    public let port: Int?
+    public let version: String
+    public let generatedAt: Date
+    public let inFlightRequests: [InFlightRequestSnapshot]
+    public let recentRequests: [RequestMetricRecord]
+    public let todaySummary: TodayMetricsSummary
+
+    enum CodingKeys: String, CodingKey {
+        case isRunning = "is_running"
+        case host
+        case port
+        case version
+        case generatedAt = "generated_at"
+        case inFlightRequests = "in_flight_requests"
+        case recentRequests = "recent_requests"
+        case todaySummary = "today_summary"
+    }
+
+    public init(
+        isRunning: Bool,
+        host: String,
+        port: Int?,
+        version: String,
+        generatedAt: Date,
+        inFlightRequests: [InFlightRequestSnapshot],
+        recentRequests: [RequestMetricRecord],
+        todaySummary: TodayMetricsSummary
+    ) {
+        self.isRunning = isRunning
+        self.host = host
+        self.port = port
+        self.version = version
+        self.generatedAt = generatedAt
+        self.inFlightRequests = inFlightRequests
+        self.recentRequests = recentRequests
+        self.todaySummary = todaySummary
+    }
+}

@@ -1,13 +1,16 @@
 import Foundation
 
 public struct OpenAIUpstreamConfig: Sendable, Equatable, Codable {
+    public var accountID: String
     public var baseURL: URL
     public var apiKey: String
 
     public init(
+        accountID: String = "default",
         baseURL: URL = URL(string: "https://api.openai.com")!,
         apiKey: String
     ) {
+        self.accountID = accountID
         self.baseURL = baseURL
         self.apiKey = apiKey
     }
@@ -19,6 +22,7 @@ public struct RelayGatewayConfig: Sendable, Equatable {
     public var localBearerToken: String?
     public var openAIUpstream: OpenAIUpstreamConfig?
     public var dataDirectory: URL
+    public var retentionDays: Int
     public var version: String
 
     public init(
@@ -27,6 +31,7 @@ public struct RelayGatewayConfig: Sendable, Equatable {
         localBearerToken: String? = nil,
         openAIUpstream: OpenAIUpstreamConfig? = nil,
         dataDirectory: URL = RelayGatewayConfig.defaultDataDirectory,
+        retentionDays: Int = 90,
         version: String = RelayCoreVersion.current
     ) {
         self.host = host
@@ -34,6 +39,7 @@ public struct RelayGatewayConfig: Sendable, Equatable {
         self.localBearerToken = localBearerToken
         self.openAIUpstream = openAIUpstream
         self.dataDirectory = dataDirectory
+        self.retentionDays = max(1, retentionDays)
         self.version = version
     }
 
