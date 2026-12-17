@@ -5,15 +5,17 @@ struct ExtractedTokenUsage: Sendable {
     var inputTokens: Int?
     var outputTokens: Int?
     var cachedTokens: Int?
+    var cacheCreationTokens: Int?
+    var cacheReadTokens: Int?
 }
 
-final class ChatCompletionsMetricsObserver: @unchecked Sendable {
+final class RequestMetricsObserver: @unchecked Sendable {
     private static let maxNonStreamBodyBytes = 4 * 1024 * 1024
     private static let maxErrorBodyBytes = 4 * 1024
 
     private struct State {
         var statusCode: Int?
-        var isEventStreamResponse: Bool = false
+        var responseIsEventStream: Bool?
         var firstTokenAt: Date?
         var usage = ExtractedTokenUsage()
         var mappedModel: String?
@@ -21,20 +23,30 @@ final class ChatCompletionsMetricsObserver: @unchecked Sendable {
         var nonStreamBodyBuffer = Data()
         var errorBodyBuffer = Data()
         var finalized = false
+
+        func effectiveIsStreaming(requestedStreaming: Bool) -> Bool {
+            responseIsEventStream ?? requestedStreaming
+        }
     }
 
     private let metadata: InFlightRequestSnapshot
+    private let initialMappedModel: String?
     private let state = OSAllocatedUnfairLock<State>(initialState: State())
 
-    init(metadata: InFlightRequestSnapshot) {
+    init(metadata: InFlightRequestSnapshot, initialMappedModel: String? = nil) {
         self.metadata = metadata
+        self.initialMappedModel = initialMappedModel
     }
 
     func recordHead(statusCode: Int, contentType: String?) {
         state.withLock { state in
             state.statusCode = statusCode
-            if let contentType, contentType.lowercased().contains("text/event-stream") {
-                state.isEventStreamResponse = true
+            if let lower = contentType?.lowercased() {
+                if lower.contains("text/event-stream") {
+                    state.responseIsEventStream = true
+                } else if lower.contains("application/json") {
+                    state.responseIsEventStream = false
+                }
             }
         }
     }
@@ -50,9 +62,9 @@ final class ChatCompletionsMetricsObserver: @unchecked Sendable {
                 return
             }
 
-            if metadata.isStreaming || state.isEventStreamResponse {
+            if state.effectiveIsStreaming(requestedStreaming: metadata.isStreaming) {
                 state.sseLineBuffer.append(chunk)
-                Self.drainSSELines(from: &state, at: now)
+                Self.drainSSELines(from: &state, protocolKind: metadata.protocolKind, at: now)
             } else {
                 let remaining = Self.maxNonStreamBodyBytes - state.nonStreamBodyBuffer.count
                 if remaining > 0 {
@@ -73,13 +85,15 @@ final class ChatCompletionsMetricsObserver: @unchecked Sendable {
             guard !state.finalized else { return nil }
             state.finalized = true
 
-            if metadata.isStreaming || state.isEventStreamResponse {
+            let isStreaming = state.effectiveIsStreaming(requestedStreaming: metadata.isStreaming)
+
+            if isStreaming {
                 if !state.sseLineBuffer.isEmpty {
-                    Self.processSSELine(state.sseLineBuffer, state: &state, at: completedAt)
+                    Self.processSSELine(state.sseLineBuffer, protocolKind: metadata.protocolKind, state: &state, at: completedAt)
                     state.sseLineBuffer.removeAll(keepingCapacity: false)
                 }
             } else if !state.nonStreamBodyBuffer.isEmpty {
-                Self.parseNonStreamingResponseBody(state.nonStreamBodyBuffer, state: &state)
+                Self.parseNonStreamingResponseBody(state.nonStreamBodyBuffer, protocolKind: metadata.protocolKind, state: &state)
                 state.nonStreamBodyBuffer.removeAll(keepingCapacity: false)
             }
 
@@ -98,7 +112,7 @@ final class ChatCompletionsMetricsObserver: @unchecked Sendable {
             let durationMs = totalSeconds * 1000.0
 
             let ttftMs: Double?
-            if metadata.isStreaming, let firstTokenAt = state.firstTokenAt {
+            if isStreaming, let firstTokenAt = state.firstTokenAt {
                 ttftMs = max(0, firstTokenAt.timeIntervalSince(metadata.startedAt)) * 1000.0
             } else {
                 ttftMs = nil
@@ -107,7 +121,7 @@ final class ChatCompletionsMetricsObserver: @unchecked Sendable {
             let tokensPerSecond: Double?
             let tokensPerSecondBasis: TokensPerSecondBasis?
             if let outputTokens = state.usage.outputTokens, outputTokens > 0 {
-                if metadata.isStreaming {
+                if isStreaming {
                     if let firstTokenAt = state.firstTokenAt {
                         let generationSeconds = completedAt.timeIntervalSince(firstTokenAt)
                         if generationSeconds > 0.000_001 {
@@ -144,16 +158,18 @@ final class ChatCompletionsMetricsObserver: @unchecked Sendable {
                 createdAt: metadata.startedAt,
                 protocolKind: metadata.protocolKind,
                 transport: metadata.transport,
-                isStreaming: metadata.isStreaming,
+                isStreaming: isStreaming,
                 route: metadata.route,
                 upstreamType: metadata.upstreamType,
                 accountID: metadata.accountID,
                 requestedModel: metadata.requestedModel,
-                mappedModel: state.mappedModel ?? metadata.requestedModel,
+                mappedModel: state.mappedModel ?? initialMappedModel ?? metadata.requestedModel,
                 statusCode: finalStatusCode,
                 inputTokens: state.usage.inputTokens,
                 outputTokens: state.usage.outputTokens,
                 cachedTokens: state.usage.cachedTokens,
+                cacheCreationTokens: state.usage.cacheCreationTokens,
+                cacheReadTokens: state.usage.cacheReadTokens,
                 ttftMs: ttftMs,
                 durationMs: durationMs,
                 tokensPerSecond: tokensPerSecond,
@@ -163,15 +179,15 @@ final class ChatCompletionsMetricsObserver: @unchecked Sendable {
         }
     }
 
-    private static func drainSSELines(from state: inout State, at now: Date) {
+    private static func drainSSELines(from state: inout State, protocolKind: RelayProtocol, at now: Date) {
         while let newlineIndex = state.sseLineBuffer.firstIndex(of: 0x0A) {
             let lineData = Data(state.sseLineBuffer[..<newlineIndex])
             state.sseLineBuffer.removeSubrange(...newlineIndex)
-            processSSELine(lineData, state: &state, at: now)
+            processSSELine(lineData, protocolKind: protocolKind, state: &state, at: now)
         }
     }
 
-    private static func processSSELine(_ lineData: Data, state: inout State, at now: Date) {
+    private static func processSSELine(_ lineData: Data, protocolKind: RelayProtocol, state: inout State, at now: Date) {
         guard var line = String(data: lineData, encoding: .utf8) else { return }
         if line.hasSuffix("\r") {
             line.removeLast()
@@ -185,28 +201,100 @@ final class ChatCompletionsMetricsObserver: @unchecked Sendable {
             return
         }
 
-        if let model = json["model"] as? String, !model.isEmpty {
-            state.mappedModel = model
-        }
+        switch protocolKind {
+        case .openAIChatCompletions:
+            if let model = json["model"] as? String, !model.isEmpty {
+                state.mappedModel = model
+            }
+            if state.firstTokenAt == nil, hasEffectiveChatCompletionsTextDelta(in: json) {
+                state.firstTokenAt = now
+            }
+            extractChatCompletionsUsage(from: json, into: &state.usage)
 
-        if state.firstTokenAt == nil, hasEffectiveTextDelta(in: json) {
-            state.firstTokenAt = now
-        }
+        case .openAIResponses:
+            if let responseDict = json["response"] as? [String: Any] {
+                if let model = responseDict["model"] as? String, !model.isEmpty {
+                    state.mappedModel = model
+                }
+                extractResponsesUsage(from: responseDict, into: &state.usage)
+            } else if let model = json["model"] as? String, !model.isEmpty {
+                state.mappedModel = model
+            }
+            extractResponsesUsage(from: json, into: &state.usage)
 
-        extractUsage(from: json, into: &state.usage)
+            if state.firstTokenAt == nil, hasEffectiveResponsesTextDelta(in: json) {
+                state.firstTokenAt = now
+            }
+
+        case .anthropicMessages:
+            let eventType = json["type"] as? String
+            if eventType == "message_start", let messageDict = json["message"] as? [String: Any] {
+                if let model = messageDict["model"] as? String, !model.isEmpty {
+                    state.mappedModel = model
+                }
+                extractAnthropicUsage(from: messageDict, into: &state.usage)
+            } else if eventType == "content_block_delta" {
+                if state.firstTokenAt == nil, hasEffectiveAnthropicTextDelta(in: json) {
+                    state.firstTokenAt = now
+                }
+            } else {
+                extractAnthropicUsage(from: json, into: &state.usage)
+            }
+        }
     }
 
-    private static func parseNonStreamingResponseBody(_ body: Data, state: inout State) {
+    private static func parseNonStreamingResponseBody(_ body: Data, protocolKind: RelayProtocol, state: inout State) {
         guard let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any] else {
             return
         }
         if let model = json["model"] as? String, !model.isEmpty {
             state.mappedModel = model
         }
-        extractUsage(from: json, into: &state.usage)
+        switch protocolKind {
+        case .openAIChatCompletions:
+            extractChatCompletionsUsage(from: json, into: &state.usage)
+        case .openAIResponses:
+            extractResponsesUsage(from: json, into: &state.usage)
+        case .anthropicMessages:
+            extractAnthropicUsage(from: json, into: &state.usage)
+        }
     }
 
-    private static func hasEffectiveTextDelta(in json: [String: Any]) -> Bool {
+    private static let responsesTextDeltaTypes: Set<String> = [
+        "response.output_text.delta",
+        "response.reasoning_summary_text.delta",
+        "response.reasoning_text.delta",
+        "response.reasoning.delta",
+        "response.refusal.delta",
+    ]
+
+    private static func hasEffectiveResponsesTextDelta(in json: [String: Any]) -> Bool {
+        guard let eventType = json["type"] as? String,
+              responsesTextDeltaTypes.contains(eventType),
+              let delta = json["delta"] as? String,
+              !delta.isEmpty
+        else {
+            return false
+        }
+        return true
+    }
+
+    private static func hasEffectiveAnthropicTextDelta(in json: [String: Any]) -> Bool {
+        guard let delta = json["delta"] as? [String: Any],
+              let deltaType = delta["type"] as? String
+        else {
+            return false
+        }
+        if deltaType == "text_delta", let text = delta["text"] as? String, !text.isEmpty {
+            return true
+        }
+        if deltaType == "thinking_delta", let thinking = delta["thinking"] as? String, !thinking.isEmpty {
+            return true
+        }
+        return false
+    }
+
+    private static func hasEffectiveChatCompletionsTextDelta(in json: [String: Any]) -> Bool {
         guard let choices = json["choices"] as? [[String: Any]] else { return false }
         for choice in choices {
             guard let delta = choice["delta"] as? [String: Any] else { continue }
@@ -223,7 +311,7 @@ final class ChatCompletionsMetricsObserver: @unchecked Sendable {
         return false
     }
 
-    private static func extractUsage(from json: [String: Any], into usage: inout ExtractedTokenUsage) {
+    private static func extractChatCompletionsUsage(from json: [String: Any], into usage: inout ExtractedTokenUsage) {
         guard let usageDict = json["usage"] as? [String: Any] else { return }
 
         if let promptTokens = intValue(usageDict["prompt_tokens"]) {
@@ -232,12 +320,54 @@ final class ChatCompletionsMetricsObserver: @unchecked Sendable {
         if let completionTokens = intValue(usageDict["completion_tokens"]) {
             usage.outputTokens = completionTokens
         }
-        if let details = usageDict["prompt_tokens_details"] as? [String: Any],
+        extractOpenAICachedTokens(from: usageDict, detailsKey: "prompt_tokens_details", into: &usage)
+    }
+
+    private static func extractResponsesUsage(from json: [String: Any], into usage: inout ExtractedTokenUsage) {
+        guard let usageDict = json["usage"] as? [String: Any] else { return }
+
+        if let inputTokens = intValue(usageDict["input_tokens"]) {
+            usage.inputTokens = inputTokens
+        }
+        if let outputTokens = intValue(usageDict["output_tokens"]) {
+            usage.outputTokens = outputTokens
+        }
+        extractOpenAICachedTokens(from: usageDict, detailsKey: "input_tokens_details", into: &usage)
+    }
+
+    private static func extractOpenAICachedTokens(
+        from usageDict: [String: Any],
+        detailsKey: String,
+        into usage: inout ExtractedTokenUsage
+    ) {
+        if let details = usageDict[detailsKey] as? [String: Any],
            let cached = intValue(details["cached_tokens"])
         {
             usage.cachedTokens = cached
+            usage.cacheReadTokens = cached
         } else if let cached = intValue(usageDict["cached_tokens"]) {
             usage.cachedTokens = cached
+            usage.cacheReadTokens = cached
+        }
+    }
+
+    private static func extractAnthropicUsage(from json: [String: Any], into usage: inout ExtractedTokenUsage) {
+        guard let usageDict = json["usage"] as? [String: Any] else { return }
+
+        if let inputTokens = intValue(usageDict["input_tokens"]) {
+            usage.inputTokens = inputTokens
+        }
+        if let outputTokens = intValue(usageDict["output_tokens"]) {
+            usage.outputTokens = outputTokens
+        }
+        if let cacheCreation = intValue(usageDict["cache_creation_input_tokens"]) {
+            usage.cacheCreationTokens = cacheCreation
+        }
+        if let cacheRead = intValue(usageDict["cache_read_input_tokens"]) {
+            usage.cacheReadTokens = cacheRead
+        }
+        if usage.cacheCreationTokens != nil || usage.cacheReadTokens != nil {
+            usage.cachedTokens = (usage.cacheCreationTokens ?? 0) + (usage.cacheReadTokens ?? 0)
         }
     }
 

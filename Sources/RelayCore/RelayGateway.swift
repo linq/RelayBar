@@ -14,7 +14,7 @@ public actor RelayGateway {
     private let calendar: Calendar
     private let urlSessionConfiguration: URLSessionConfiguration?
     private let observabilityHub: RelayObservabilityHub
-    private var upstreamClient: UpstreamHTTPClient?
+    private var upstreamClientPool: UpstreamHTTPClientPool?
     private var eventLoopGroup: MultiThreadedEventLoopGroup?
     private var serverChannel: (any Channel)?
     private var currentBoundAddress: BoundAddress?
@@ -74,7 +74,7 @@ public actor RelayGateway {
 
         // Default configuration automatically inherits macOS system proxy settings.
         let sessionConfig = urlSessionConfiguration ?? URLSessionConfiguration.default
-        let client = UpstreamHTTPClient(configuration: sessionConfig)
+        let clientPool = UpstreamHTTPClientPool(baseConfiguration: sessionConfig)
         let group = MultiThreadedEventLoopGroup(numberOfThreads: 2)
 
         let config = self.config
@@ -90,7 +90,7 @@ public actor RelayGateway {
                         GatewayHTTPHandler(
                             config: config,
                             clock: clock,
-                            upstreamClient: client,
+                            upstreamClientPool: clientPool,
                             observabilityHub: observabilityHub
                         )
                     )
@@ -105,7 +105,7 @@ public actor RelayGateway {
                 throw RelayGatewayError.failedToBindPort
             }
 
-            self.upstreamClient = client
+            self.upstreamClientPool = clientPool
             self.eventLoopGroup = group
             self.serverChannel = channel
             let address = BoundAddress(host: config.host, port: port)
@@ -122,7 +122,7 @@ public actor RelayGateway {
         } catch {
             let store = observabilityHub.detachStore()
             store?.close()
-            client.invalidateAndCancel()
+            clientPool.invalidateAndCancel()
             try? await group.shutdownGracefully()
             throw error
         }
@@ -132,17 +132,17 @@ public actor RelayGateway {
         dailyPruneTask?.cancel()
         dailyPruneTask = nil
 
-        let client = upstreamClient
+        let clientPool = upstreamClientPool
         let channel = serverChannel
         let group = eventLoopGroup
 
-        upstreamClient = nil
+        upstreamClientPool = nil
         serverChannel = nil
         eventLoopGroup = nil
         currentBoundAddress = nil
         observabilityHub.setRunning(false, boundAddress: nil)
 
-        client?.invalidateAndCancel()
+        clientPool?.invalidateAndCancel()
         if let channel {
             try await channel.close().get()
         }

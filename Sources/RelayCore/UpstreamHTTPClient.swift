@@ -68,3 +68,67 @@ final class UpstreamHTTPClient: NSObject, URLSessionDataDelegate, @unchecked Sen
         callbacks?.onComplete(error)
     }
 }
+
+final class UpstreamHTTPClientPool: @unchecked Sendable {
+    private let baseConfiguration: URLSessionConfiguration
+    private let clientsByMode = OSAllocatedUnfairLock<[UpstreamProxyMode: UpstreamHTTPClient]>(initialState: [:])
+
+    init(baseConfiguration: URLSessionConfiguration) {
+        self.baseConfiguration = (baseConfiguration.copy() as? URLSessionConfiguration) ?? URLSessionConfiguration.default
+    }
+
+    func client(for proxyMode: UpstreamProxyMode) -> UpstreamHTTPClient {
+        clientsByMode.withLock { map in
+            if let existing = map[proxyMode] {
+                return existing
+            }
+            let config = Self.makeSessionConfiguration(base: baseConfiguration, proxyMode: proxyMode)
+            let created = UpstreamHTTPClient(configuration: config)
+            map[proxyMode] = created
+            return created
+        }
+    }
+
+    func invalidateAndCancel() {
+        let clients = clientsByMode.withLock { map -> [UpstreamHTTPClient] in
+            let all = Array(map.values)
+            map.removeAll()
+            return all
+        }
+        for client in clients {
+            client.invalidateAndCancel()
+        }
+    }
+
+    static func makeSessionConfiguration(
+        base: URLSessionConfiguration,
+        proxyMode: UpstreamProxyMode
+    ) -> URLSessionConfiguration {
+        let config = (base.copy() as? URLSessionConfiguration) ?? URLSessionConfiguration.default
+        switch proxyMode {
+        case .systemDefault:
+            break
+        case .direct:
+            config.connectionProxyDictionary = [:]
+        case .custom(let host, let port, let scheme):
+            switch scheme {
+            case .http:
+                config.connectionProxyDictionary = [
+                    "HTTPEnable": 1,
+                    "HTTPProxy": host,
+                    "HTTPPort": port,
+                    "HTTPSEnable": 1,
+                    "HTTPSProxy": host,
+                    "HTTPSPort": port,
+                ]
+            case .socks5:
+                config.connectionProxyDictionary = [
+                    "SOCKSEnable": 1,
+                    "SOCKSProxy": host,
+                    "SOCKSPort": port,
+                ]
+            }
+        }
+        return config
+    }
+}

@@ -13,13 +13,28 @@ final class GatewayHTTPHandler: ChannelInboundHandler, @unchecked Sendable {
     typealias OutboundOut = HTTPServerResponsePart
 
     private let config: RelayGatewayConfig
+    private let router: RelayRouter
     private let clock: any RelayClock
-    private let upstreamClient: UpstreamHTTPClient
+    private let upstreamClientPool: UpstreamHTTPClientPool
     private let observabilityHub: RelayObservabilityHub
 
     private struct ActiveRequest {
         var task: URLSessionDataTask?
-        let observer: ChatCompletionsMetricsObserver
+        let observer: RequestMetricsObserver?
+    }
+
+    private struct GatewayErrorMetric {
+        let requestID: String
+        let startedAt: Date
+        let protocolKind: RelayProtocol
+        let isStreaming: Bool
+        let route: String
+        let upstreamType: UpstreamType
+        let accountID: String
+        let requestedModel: String?
+        let mappedModel: String?
+        let statusCode: Int
+        let message: String
     }
 
     private var requestHead: HTTPRequestHead?
@@ -40,12 +55,13 @@ final class GatewayHTTPHandler: ChannelInboundHandler, @unchecked Sendable {
     init(
         config: RelayGatewayConfig,
         clock: any RelayClock,
-        upstreamClient: UpstreamHTTPClient,
+        upstreamClientPool: UpstreamHTTPClientPool,
         observabilityHub: RelayObservabilityHub
     ) {
         self.config = config
+        self.router = RelayRouter(config: config)
         self.clock = clock
-        self.upstreamClient = upstreamClient
+        self.upstreamClientPool = upstreamClientPool
         self.observabilityHub = observabilityHub
     }
 
@@ -59,7 +75,7 @@ final class GatewayHTTPHandler: ChannelInboundHandler, @unchecked Sendable {
         let secrets = configuredSecrets()
         for active in remaining {
             active.task?.cancel()
-            if let record = active.observer.finalizeIfNeeded(
+            if let record = active.observer?.finalizeIfNeeded(
                 completedAt: now,
                 fallbackStatusCode: nil,
                 explicitErrorMessage: "Client disconnected",
@@ -91,9 +107,9 @@ final class GatewayHTTPHandler: ChannelInboundHandler, @unchecked Sendable {
     }
 
     private func handleRequest(head: HTTPRequestHead, body: Data, channel: any Channel) {
-        let path = Self.extractPath(from: head.uri)
+        let endpoint = router.classifyEndpoint(method: head.method, uri: head.uri)
 
-        if head.method == .GET && path == "/health" {
+        if case .health = endpoint {
             let payload = HealthResponse(status: "ok", version: config.version)
             let data = (try? JSONEncoder().encode(payload)) ?? Data("{\"status\":\"ok\"}".utf8)
             Self.writeSimpleResponse(
@@ -106,11 +122,20 @@ final class GatewayHTTPHandler: ChannelInboundHandler, @unchecked Sendable {
             return
         }
 
-        if let expectedToken = config.localBearerToken, !expectedToken.isEmpty {
-            guard Self.isAuthorized(headers: head.headers, expectedToken: expectedToken) else {
+        if config.localAuthEnabled {
+            let allowAPIKeyHeader = router.isAnthropicEndpoint(uri: head.uri)
+            guard let expectedToken = config.localBearerToken,
+                  !expectedToken.isEmpty,
+                  Self.isAuthorized(
+                      headers: head.headers,
+                      expectedToken: expectedToken,
+                      allowAPIKeyHeader: allowAPIKeyHeader
+                  )
+            else {
                 Self.writeJSONError(
                     channel: channel,
                     status: .unauthorized,
+                    type: "unauthorized",
                     message: "Unauthorized",
                     keepAlive: head.isKeepAlive
                 )
@@ -118,7 +143,11 @@ final class GatewayHTTPHandler: ChannelInboundHandler, @unchecked Sendable {
             }
         }
 
-        if head.method == .GET && path == "/relay/status" {
+        switch endpoint {
+        case .health:
+            break
+
+        case .status:
             let snapshot = observabilityHub.statusSnapshot()
             let encoder = JSONEncoder()
             encoder.dateEncodingStrategy = .iso8601
@@ -130,56 +159,142 @@ final class GatewayHTTPHandler: ChannelInboundHandler, @unchecked Sendable {
                 body: data,
                 keepAlive: head.isKeepAlive
             )
-            return
-        }
 
-        if head.method == .POST && path == "/v1/chat/completions" {
-            forwardToOpenAI(head: head, body: body, path: path, channel: channel)
-            return
-        }
+        case .models(let upstreamFilter):
+            let list = router.buildModelsList(
+                upstreamFilter: upstreamFilter,
+                createdTimestamp: Int(clock.now.timeIntervalSince1970)
+            )
+            let data = (try? JSONEncoder().encode(list)) ?? Data("{\"object\":\"list\",\"data\":[]}".utf8)
+            Self.writeSimpleResponse(
+                channel: channel,
+                status: .ok,
+                contentType: "application/json",
+                body: data,
+                keepAlive: head.isKeepAlive
+            )
 
-        Self.writeJSONError(
-            channel: channel,
-            status: .notFound,
-            message: "Not found",
-            keepAlive: head.isKeepAlive
-        )
+        case .inference(let protocolKind, let isCountTokens):
+            forwardInference(
+                head: head,
+                body: body,
+                protocolKind: protocolKind,
+                isCountTokens: isCountTokens,
+                channel: channel
+            )
+
+        case .notFound:
+            Self.writeJSONError(
+                channel: channel,
+                status: .notFound,
+                message: "Not found",
+                keepAlive: head.isKeepAlive
+            )
+        }
     }
 
-    private func forwardToOpenAI(head: HTTPRequestHead, body: Data, path: String, channel: any Channel) {
-        let inspected = ChatCompletionsRequestInspector.inspectAndPrepare(body: body)
+    private func forwardInference(
+        head: HTTPRequestHead,
+        body: Data,
+        protocolKind: RelayProtocol,
+        isCountTokens: Bool,
+        channel: any Channel
+    ) {
+        let inspected = RequestBodyInspector.inspect(body: body)
         let requestID = UUID().uuidString
         let startedAt = clock.now
 
-        guard let upstream = config.openAIUpstream else {
-            recordGatewayError(
-                requestID: requestID,
-                startedAt: startedAt,
-                inspected: inspected,
-                path: path,
-                accountID: "unconfigured",
-                statusCode: 503,
-                message: "No OpenAI upstream configured"
-            )
+        let resolution = router.resolveInference(
+            uri: head.uri,
+            protocolKind: protocolKind,
+            isCountTokens: isCountTokens,
+            requestedModel: inspected.model
+        )
+
+        let target: ResolvedUpstreamTarget
+        switch resolution {
+        case .protocolMismatch(let message, let upstreamType, let proto, let routeLabel):
+            if !isCountTokens {
+                recordGatewayError(
+                    GatewayErrorMetric(
+                        requestID: requestID,
+                        startedAt: startedAt,
+                        protocolKind: proto,
+                        isStreaming: inspected.isStreaming,
+                        route: routeLabel,
+                        upstreamType: upstreamType,
+                        accountID: "protocol_mismatch",
+                        requestedModel: inspected.model,
+                        mappedModel: inspected.model,
+                        statusCode: 400,
+                        message: message
+                    )
+                )
+            }
             Self.writeJSONError(
                 channel: channel,
-                status: .serviceUnavailable,
-                message: "No OpenAI upstream configured",
+                status: .badRequest,
+                type: "protocol_mismatch",
+                message: message,
                 keepAlive: head.isKeepAlive
             )
             return
+
+        case .unconfigured(let message, let upstreamType, let proto, let routeLabel):
+            if !isCountTokens {
+                recordGatewayError(
+                    GatewayErrorMetric(
+                        requestID: requestID,
+                        startedAt: startedAt,
+                        protocolKind: proto,
+                        isStreaming: inspected.isStreaming,
+                        route: routeLabel,
+                        upstreamType: upstreamType,
+                        accountID: "unconfigured",
+                        requestedModel: inspected.model,
+                        mappedModel: inspected.model,
+                        statusCode: 503,
+                        message: message
+                    )
+                )
+            }
+            Self.writeJSONError(
+                channel: channel,
+                status: .serviceUnavailable,
+                message: message,
+                keepAlive: head.isKeepAlive
+            )
+            return
+
+        case .target(let resolved):
+            target = resolved
         }
 
-        guard let targetURL = Self.resolveUpstreamURL(baseURL: upstream.baseURL, uri: head.uri) else {
-            recordGatewayError(
-                requestID: requestID,
-                startedAt: startedAt,
-                inspected: inspected,
-                path: path,
-                accountID: upstream.accountID,
-                statusCode: 502,
-                message: "Invalid upstream URL"
-            )
+        let forwardedBody = RequestBodyInspector.prepareForwardedBody(
+            body: body,
+            protocolKind: target.protocolKind,
+            isCountTokens: target.isCountTokens,
+            rewrittenModel: target.rewrittenModel
+        )
+
+        guard let targetURL = Self.resolveUpstreamURL(baseURL: target.baseURL, uri: target.forwardedURI) else {
+            if !target.isCountTokens {
+                recordGatewayError(
+                    GatewayErrorMetric(
+                        requestID: requestID,
+                        startedAt: startedAt,
+                        protocolKind: target.protocolKind,
+                        isStreaming: inspected.isStreaming,
+                        route: target.routeLabel,
+                        upstreamType: target.upstreamType,
+                        accountID: target.accountID,
+                        requestedModel: inspected.model,
+                        mappedModel: target.rewrittenModel ?? inspected.model,
+                        statusCode: 502,
+                        message: "Invalid upstream URL"
+                    )
+                )
+            }
             Self.writeJSONError(
                 channel: channel,
                 status: .badGateway,
@@ -189,23 +304,31 @@ final class GatewayHTTPHandler: ChannelInboundHandler, @unchecked Sendable {
             return
         }
 
-        let inFlight = InFlightRequestSnapshot(
-            id: requestID,
-            startedAt: startedAt,
-            protocolKind: .openAIChatCompletions,
-            transport: .http,
-            isStreaming: inspected.isStreaming,
-            route: path,
-            upstreamType: .openAI,
-            accountID: upstream.accountID,
-            requestedModel: inspected.model
-        )
-        let observer = ChatCompletionsMetricsObserver(metadata: inFlight)
-        observabilityHub.beginRequest(inFlight)
+        let observer: RequestMetricsObserver?
+        if target.isCountTokens {
+            observer = nil
+        } else {
+            let inFlight = InFlightRequestSnapshot(
+                id: requestID,
+                startedAt: startedAt,
+                protocolKind: target.protocolKind,
+                transport: .http,
+                isStreaming: inspected.isStreaming,
+                route: target.routeLabel,
+                upstreamType: target.upstreamType,
+                accountID: target.accountID,
+                requestedModel: inspected.model
+            )
+            observer = RequestMetricsObserver(
+                metadata: inFlight,
+                initialMappedModel: target.rewrittenModel
+            )
+            observabilityHub.beginRequest(inFlight)
+        }
 
         var upstreamRequest = URLRequest(url: targetURL)
         upstreamRequest.httpMethod = head.method.rawValue
-        upstreamRequest.httpBody = inspected.forwardedBody
+        upstreamRequest.httpBody = forwardedBody
 
         for (name, value) in head.headers {
             let lower = name.lowercased()
@@ -213,13 +336,20 @@ final class GatewayHTTPHandler: ChannelInboundHandler, @unchecked Sendable {
                 || lower == "host"
                 || lower == "content-length"
                 || lower == "authorization"
+                || lower == "x-api-key"
                 || lower == "accept-encoding"
             {
                 continue
             }
             upstreamRequest.addValue(value, forHTTPHeaderField: name)
         }
-        upstreamRequest.setValue("Bearer \(upstream.apiKey)", forHTTPHeaderField: "Authorization")
+
+        switch target.auth {
+        case .bearer(let token):
+            upstreamRequest.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        case .anthropicAPIKey(let apiKey):
+            upstreamRequest.setValue(apiKey, forHTTPHeaderField: "x-api-key")
+        }
 
         let keepAlive = head.isKeepAlive
         let headWritten = OSAllocatedUnfairLock<Bool>(initialState: false)
@@ -227,6 +357,7 @@ final class GatewayHTTPHandler: ChannelInboundHandler, @unchecked Sendable {
         let clock = self.clock
         let observabilityHub = self.observabilityHub
         let knownSecrets = configuredSecrets()
+        let upstreamClient = upstreamClientPool.client(for: target.proxyMode)
 
         activeRequestsBox.withLock { requests in
             requests[requestID] = ActiveRequest(task: nil, observer: observer)
@@ -235,7 +366,7 @@ final class GatewayHTTPHandler: ChannelInboundHandler, @unchecked Sendable {
         let task = upstreamClient.stream(
             request: upstreamRequest,
             onHead: { httpResponse in
-                observer.recordHead(
+                observer?.recordHead(
                     statusCode: httpResponse.statusCode,
                     contentType: httpResponse.value(forHTTPHeaderField: "Content-Type")
                 )
@@ -268,7 +399,7 @@ final class GatewayHTTPHandler: ChannelInboundHandler, @unchecked Sendable {
                 }
             },
             onChunk: { chunk in
-                observer.consumeChunk(chunk, at: clock.now)
+                observer?.consumeChunk(chunk, at: clock.now)
                 channel.eventLoop.execute {
                     var buffer = channel.allocator.buffer(capacity: chunk.count)
                     buffer.writeBytes(chunk)
@@ -289,7 +420,7 @@ final class GatewayHTTPHandler: ChannelInboundHandler, @unchecked Sendable {
                     return .badGateway
                 }()
 
-                if let record = observer.finalizeIfNeeded(
+                if let record = observer?.finalizeIfNeeded(
                     completedAt: completedAt,
                     fallbackStatusCode: errorStatus.map { Int($0.code) },
                     transportError: error,
@@ -327,33 +458,25 @@ final class GatewayHTTPHandler: ChannelInboundHandler, @unchecked Sendable {
         }
     }
 
-    private func recordGatewayError(
-        requestID: String,
-        startedAt: Date,
-        inspected: InspectedChatRequest,
-        path: String,
-        accountID: String,
-        statusCode: Int,
-        message: String
-    ) {
-        let sanitized = ErrorSummarySanitizer.sanitize(message, knownSecrets: configuredSecrets())
+    private func recordGatewayError(_ error: GatewayErrorMetric) {
+        let sanitized = ErrorSummarySanitizer.sanitize(error.message, knownSecrets: configuredSecrets())
         let record = RequestMetricRecord(
-            id: requestID,
-            createdAt: startedAt,
-            protocolKind: .openAIChatCompletions,
+            id: error.requestID,
+            createdAt: error.startedAt,
+            protocolKind: error.protocolKind,
             transport: .http,
-            isStreaming: inspected.isStreaming,
-            route: path,
-            upstreamType: .openAI,
-            accountID: accountID,
-            requestedModel: inspected.model,
-            mappedModel: inspected.model,
-            statusCode: statusCode,
+            isStreaming: error.isStreaming,
+            route: error.route,
+            upstreamType: error.upstreamType,
+            accountID: error.accountID,
+            requestedModel: error.requestedModel,
+            mappedModel: error.mappedModel,
+            statusCode: error.statusCode,
             inputTokens: nil,
             outputTokens: nil,
             cachedTokens: nil,
             ttftMs: nil,
-            durationMs: max(0, clock.now.timeIntervalSince(startedAt) * 1000.0),
+            durationMs: max(0, clock.now.timeIntervalSince(error.startedAt) * 1000.0),
             tokensPerSecond: nil,
             tokensPerSecondBasis: nil,
             errorSummary: sanitized
@@ -362,10 +485,7 @@ final class GatewayHTTPHandler: ChannelInboundHandler, @unchecked Sendable {
     }
 
     private func configuredSecrets() -> [String] {
-        var secrets: [String] = []
-        if let upstreamKey = config.openAIUpstream?.apiKey, !upstreamKey.isEmpty {
-            secrets.append(upstreamKey)
-        }
+        var secrets = config.credentials.allSecrets
         if let localToken = config.localBearerToken, !localToken.isEmpty {
             secrets.append(localToken)
         }
@@ -384,15 +504,21 @@ final class GatewayHTTPHandler: ChannelInboundHandler, @unchecked Sendable {
         return URL(string: baseString + normalizedURI)
     }
 
-    static func isAuthorized(headers: HTTPHeaders, expectedToken: String) -> Bool {
-        guard let authHeader = headers.first(name: "Authorization") else {
-            return false
+    static func isAuthorized(
+        headers: HTTPHeaders,
+        expectedToken: String,
+        allowAPIKeyHeader: Bool = false
+    ) -> Bool {
+        if let authHeader = headers.first(name: "Authorization") {
+            let parts = authHeader.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: true)
+            if parts.count == 2, parts[0].caseInsensitiveCompare("Bearer") == .orderedSame {
+                return constantTimeEqual(String(parts[1]), expectedToken)
+            }
         }
-        let parts = authHeader.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: true)
-        guard parts.count == 2, parts[0].caseInsensitiveCompare("Bearer") == .orderedSame else {
-            return false
+        if allowAPIKeyHeader, let apiKey = headers.first(name: "x-api-key") {
+            return constantTimeEqual(apiKey, expectedToken)
         }
-        return constantTimeEqual(String(parts[1]), expectedToken)
+        return false
     }
 
     private static func constantTimeEqual(_ lhs: String, _ rhs: String) -> Bool {
@@ -406,16 +532,10 @@ final class GatewayHTTPHandler: ChannelInboundHandler, @unchecked Sendable {
         return diff == 0
     }
 
-    static func extractPath(from uri: String) -> String {
-        if let queryIndex = uri.firstIndex(of: "?") {
-            return String(uri[..<queryIndex])
-        }
-        return uri
-    }
-
     static func writeJSONError(
         channel: any Channel,
         status: HTTPResponseStatus,
+        type: String = "relay_error",
         message: String,
         keepAlive: Bool
     ) {
@@ -426,8 +546,8 @@ final class GatewayHTTPHandler: ChannelInboundHandler, @unchecked Sendable {
             }
             let error: Inner
         }
-        let envelope = ErrorEnvelope(error: .init(message: message, type: "relay_error"))
-        let data = (try? JSONEncoder().encode(envelope)) ?? Data("{\"error\":{\"message\":\"\(message)\"}}".utf8)
+        let envelope = ErrorEnvelope(error: .init(message: message, type: type))
+        let data = (try? JSONEncoder().encode(envelope)) ?? Data("{\"error\":{\"message\":\"\(message)\",\"type\":\"\(type)\"}}".utf8)
         writeSimpleResponse(
             channel: channel,
             status: status,

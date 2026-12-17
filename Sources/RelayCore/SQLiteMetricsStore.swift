@@ -43,8 +43,9 @@ final class SQLiteMetricsStore: @unchecked Sendable {
                 id, created_at, protocol, transport, is_streaming, route,
                 upstream_type, account_id, requested_model, mapped_model,
                 status_code, input_tokens, output_tokens, cached_tokens,
+                cache_creation_tokens, cache_read_tokens,
                 ttft_ms, duration_ms, tokens_per_second, tokens_per_second_basis, error_summary
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
             """
             var stmt: OpaquePointer?
             guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
@@ -66,11 +67,13 @@ final class SQLiteMetricsStore: @unchecked Sendable {
             bindOptionalInt(stmt, index: 12, value: record.inputTokens)
             bindOptionalInt(stmt, index: 13, value: record.outputTokens)
             bindOptionalInt(stmt, index: 14, value: record.cachedTokens)
-            bindOptionalDouble(stmt, index: 15, value: record.ttftMs)
-            sqlite3_bind_double(stmt, 16, record.durationMs)
-            bindOptionalDouble(stmt, index: 17, value: record.tokensPerSecond)
-            bindOptionalText(stmt, index: 18, value: record.tokensPerSecondBasis?.rawValue)
-            bindOptionalText(stmt, index: 19, value: record.errorSummary)
+            bindOptionalInt(stmt, index: 15, value: record.cacheCreationTokens)
+            bindOptionalInt(stmt, index: 16, value: record.cacheReadTokens)
+            bindOptionalDouble(stmt, index: 17, value: record.ttftMs)
+            sqlite3_bind_double(stmt, 18, record.durationMs)
+            bindOptionalDouble(stmt, index: 19, value: record.tokensPerSecond)
+            bindOptionalText(stmt, index: 20, value: record.tokensPerSecondBasis?.rawValue)
+            bindOptionalText(stmt, index: 21, value: record.errorSummary)
 
             let stepResult = sqlite3_step(stmt)
             guard stepResult == SQLITE_DONE else {
@@ -90,6 +93,7 @@ final class SQLiteMetricsStore: @unchecked Sendable {
                 id, created_at, protocol, transport, is_streaming, route,
                 upstream_type, account_id, requested_model, mapped_model,
                 status_code, input_tokens, output_tokens, cached_tokens,
+                cache_creation_tokens, cache_read_tokens,
                 ttft_ms, duration_ms, tokens_per_second, tokens_per_second_basis, error_summary
             FROM request_metrics
             ORDER BY created_at DESC, rowid DESC
@@ -229,6 +233,8 @@ final class SQLiteMetricsStore: @unchecked Sendable {
                     input_tokens INTEGER,
                     output_tokens INTEGER,
                     cached_tokens INTEGER,
+                    cache_creation_tokens INTEGER,
+                    cache_read_tokens INTEGER,
                     ttft_ms REAL,
                     duration_ms REAL NOT NULL,
                     tokens_per_second REAL,
@@ -240,12 +246,36 @@ final class SQLiteMetricsStore: @unchecked Sendable {
                 CREATE INDEX IF NOT EXISTS idx_request_metrics_upstream_model
                     ON request_metrics(upstream_type, requested_model);
                 """)
+                try ensureOptionalColumns(opened)
             } catch {
                 sqlite3_close_v2(opened)
                 throw error
             }
 
             box.handle = opened
+        }
+    }
+
+    private func ensureOptionalColumns(_ db: OpaquePointer) throws {
+        var existingColumns = Set<String>()
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "PRAGMA table_info(request_metrics);", -1, &stmt, nil) == SQLITE_OK,
+              let stmt
+        else {
+            throw SQLiteMetricsStoreError.statementFailed(message: lastErrorMessage(db))
+        }
+        defer { sqlite3_finalize(stmt) }
+
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            let colName = Self.columnString(stmt, index: 1)
+            existingColumns.insert(colName)
+        }
+
+        if !existingColumns.contains("cache_creation_tokens") {
+            try executeSimple(db, sql: "ALTER TABLE request_metrics ADD COLUMN cache_creation_tokens INTEGER;")
+        }
+        if !existingColumns.contains("cache_read_tokens") {
+            try executeSimple(db, sql: "ALTER TABLE request_metrics ADD COLUMN cache_read_tokens INTEGER;")
         }
     }
 
@@ -337,11 +367,13 @@ final class SQLiteMetricsStore: @unchecked Sendable {
         let inputTokens = columnOptionalInt(stmt, index: 11)
         let outputTokens = columnOptionalInt(stmt, index: 12)
         let cachedTokens = columnOptionalInt(stmt, index: 13)
-        let ttftMs = columnOptionalDouble(stmt, index: 14)
-        let durationMs = sqlite3_column_double(stmt, 15)
-        let tokensPerSecond = columnOptionalDouble(stmt, index: 16)
-        let tokensPerSecondBasisRaw = columnOptionalString(stmt, index: 17)
-        let errorSummary = columnOptionalString(stmt, index: 18)
+        let cacheCreationTokens = columnOptionalInt(stmt, index: 14)
+        let cacheReadTokens = columnOptionalInt(stmt, index: 15)
+        let ttftMs = columnOptionalDouble(stmt, index: 16)
+        let durationMs = sqlite3_column_double(stmt, 17)
+        let tokensPerSecond = columnOptionalDouble(stmt, index: 18)
+        let tokensPerSecondBasisRaw = columnOptionalString(stmt, index: 19)
+        let errorSummary = columnOptionalString(stmt, index: 20)
 
         return RequestMetricRecord(
             id: id,
@@ -358,6 +390,8 @@ final class SQLiteMetricsStore: @unchecked Sendable {
             inputTokens: inputTokens,
             outputTokens: outputTokens,
             cachedTokens: cachedTokens,
+            cacheCreationTokens: cacheCreationTokens,
+            cacheReadTokens: cacheReadTokens,
             ttftMs: ttftMs,
             durationMs: durationMs,
             tokensPerSecond: tokensPerSecond,

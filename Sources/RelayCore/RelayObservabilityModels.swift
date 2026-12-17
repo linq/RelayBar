@@ -11,7 +11,7 @@ public enum RelayTransport: String, Sendable, Codable, Equatable {
     case websocket = "websocket"
 }
 
-public enum UpstreamType: String, Sendable, Codable, Equatable {
+public enum UpstreamType: String, Sendable, Codable, Equatable, Hashable, CaseIterable, CodingKeyRepresentable {
     case openAI = "openai"
     case chatGPT = "chatgpt"
     case bailian = "bailian"
@@ -84,6 +84,8 @@ public struct RequestMetricRecord: Sendable, Codable, Equatable, Identifiable {
     public let inputTokens: Int?
     public let outputTokens: Int?
     public let cachedTokens: Int?
+    public let cacheCreationTokens: Int?
+    public let cacheReadTokens: Int?
     public let ttftMs: Double?
     public let durationMs: Double
     public let tokensPerSecond: Double?
@@ -105,6 +107,8 @@ public struct RequestMetricRecord: Sendable, Codable, Equatable, Identifiable {
         case inputTokens = "input_tokens"
         case outputTokens = "output_tokens"
         case cachedTokens = "cached_tokens"
+        case cacheCreationTokens = "cache_creation_tokens"
+        case cacheReadTokens = "cache_read_tokens"
         case ttftMs = "ttft_ms"
         case durationMs = "duration_ms"
         case tokensPerSecond = "tokens_per_second"
@@ -127,6 +131,8 @@ public struct RequestMetricRecord: Sendable, Codable, Equatable, Identifiable {
         inputTokens: Int?,
         outputTokens: Int?,
         cachedTokens: Int?,
+        cacheCreationTokens: Int? = nil,
+        cacheReadTokens: Int? = nil,
         ttftMs: Double?,
         durationMs: Double,
         tokensPerSecond: Double?,
@@ -147,6 +153,8 @@ public struct RequestMetricRecord: Sendable, Codable, Equatable, Identifiable {
         self.inputTokens = inputTokens
         self.outputTokens = outputTokens
         self.cachedTokens = cachedTokens
+        self.cacheCreationTokens = cacheCreationTokens
+        self.cacheReadTokens = cacheReadTokens
         self.ttftMs = ttftMs
         self.durationMs = durationMs
         self.tokensPerSecond = tokensPerSecond

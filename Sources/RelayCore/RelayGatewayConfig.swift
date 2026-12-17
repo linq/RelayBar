@@ -1,5 +1,271 @@
 import Foundation
 
+public enum ProxyScheme: String, Sendable, Equatable, Hashable, Codable {
+    case http
+    case socks5
+}
+
+public enum UpstreamProxyMode: Sendable, Equatable, Hashable, Codable {
+    case systemDefault
+    case direct
+    case custom(host: String, port: Int, scheme: ProxyScheme = .http)
+}
+
+public enum BailianRegionPreset: String, Sendable, Equatable, Hashable, Codable, CaseIterable {
+    case domestic
+    case international
+
+    public var openAIBaseURL: URL {
+        switch self {
+        case .domestic:
+            URL(string: "https://coding.dashscope.aliyuncs.com/v1")!
+        case .international:
+            URL(string: "https://coding-intl.dashscope.aliyuncs.com/v1")!
+        }
+    }
+
+    public var anthropicBaseURL: URL {
+        switch self {
+        case .domestic:
+            URL(string: "https://coding.dashscope.aliyuncs.com/apps/anthropic")!
+        case .international:
+            URL(string: "https://coding-intl.dashscope.aliyuncs.com/apps/anthropic")!
+        }
+    }
+}
+
+public struct OpenAIAccountConfig: Sendable, Equatable, Codable, Identifiable {
+    public var id: String
+    public var displayName: String
+    public var baseURL: URL
+    public var isEnabled: Bool
+    public var models: [String]
+    public var proxyOverride: UpstreamProxyMode?
+
+    public init(
+        id: String,
+        displayName: String = "",
+        baseURL: URL = URL(string: "https://api.openai.com")!,
+        isEnabled: Bool = true,
+        models: [String] = [],
+        proxyOverride: UpstreamProxyMode? = nil
+    ) {
+        self.id = id
+        self.displayName = displayName.isEmpty ? id : displayName
+        self.baseURL = baseURL
+        self.isEnabled = isEnabled
+        self.models = models
+        self.proxyOverride = proxyOverride
+    }
+}
+
+public struct BailianAccountConfig: Sendable, Equatable, Codable, Identifiable {
+    public var id: String
+    public var displayName: String
+    public var region: BailianRegionPreset
+    public var customOpenAIBaseURL: URL?
+    public var customAnthropicBaseURL: URL?
+    public var isEnabled: Bool
+    public var models: [String]
+    public var proxyOverride: UpstreamProxyMode?
+
+    public init(
+        id: String,
+        displayName: String = "",
+        region: BailianRegionPreset = .domestic,
+        customOpenAIBaseURL: URL? = nil,
+        customAnthropicBaseURL: URL? = nil,
+        isEnabled: Bool = true,
+        models: [String] = [],
+        proxyOverride: UpstreamProxyMode? = nil
+    ) {
+        self.id = id
+        self.displayName = displayName.isEmpty ? id : displayName
+        self.region = region
+        self.customOpenAIBaseURL = customOpenAIBaseURL
+        self.customAnthropicBaseURL = customAnthropicBaseURL
+        self.isEnabled = isEnabled
+        self.models = models
+        self.proxyOverride = proxyOverride
+    }
+
+    public var effectiveOpenAIBaseURL: URL {
+        customOpenAIBaseURL ?? region.openAIBaseURL
+    }
+
+    public var effectiveAnthropicBaseURL: URL {
+        customAnthropicBaseURL ?? region.anthropicBaseURL
+    }
+}
+
+public struct ChatGPTAccountConfig: Sendable, Equatable, Codable, Identifiable {
+    public var id: String
+    public var displayName: String
+    public var email: String?
+    public var baseURL: URL
+    public var isEnabled: Bool
+    public var models: [String]
+    public var proxyOverride: UpstreamProxyMode?
+
+    public init(
+        id: String,
+        displayName: String = "",
+        email: String? = nil,
+        baseURL: URL = URL(string: "https://chatgpt.com/backend-api/codex")!,
+        isEnabled: Bool = true,
+        models: [String] = [],
+        proxyOverride: UpstreamProxyMode? = nil
+    ) {
+        self.id = id
+        self.displayName = displayName.isEmpty ? id : displayName
+        self.email = email
+        self.baseURL = baseURL
+        self.isEnabled = isEnabled
+        self.models = models
+        self.proxyOverride = proxyOverride
+    }
+}
+
+public struct ChatGPTOAuthCredential: Sendable, Equatable, Codable {
+    public var accessToken: String
+    public var refreshToken: String?
+    public var accountID: String?
+    public var expiresAt: Date?
+
+    public init(
+        accessToken: String,
+        refreshToken: String? = nil,
+        accountID: String? = nil,
+        expiresAt: Date? = nil
+    ) {
+        self.accessToken = accessToken
+        self.refreshToken = refreshToken
+        self.accountID = accountID
+        self.expiresAt = expiresAt
+    }
+}
+
+public struct ModelRoutingRule: Sendable, Equatable, Codable, Identifiable {
+    public var id: String
+    public var pattern: String
+    public var upstreamType: UpstreamType
+    public var targetAccountID: String?
+    public var targetModel: String?
+    public var isEnabled: Bool
+
+    public init(
+        id: String = UUID().uuidString,
+        pattern: String,
+        upstreamType: UpstreamType,
+        targetAccountID: String? = nil,
+        targetModel: String? = nil,
+        isEnabled: Bool = true
+    ) {
+        self.id = id
+        self.pattern = pattern
+        self.upstreamType = upstreamType
+        self.targetAccountID = targetAccountID
+        self.targetModel = targetModel
+        self.isEnabled = isEnabled
+    }
+}
+
+public struct ProtocolDefaultUpstreams: Sendable, Equatable, Codable {
+    public var chatCompletions: UpstreamType
+    public var responses: UpstreamType
+    public var anthropicMessages: UpstreamType
+
+    public init(
+        chatCompletions: UpstreamType = .openAI,
+        responses: UpstreamType = .openAI,
+        anthropicMessages: UpstreamType = .bailian
+    ) {
+        self.chatCompletions = chatCompletions
+        self.responses = responses
+        self.anthropicMessages = anthropicMessages
+    }
+}
+
+public struct RelayPersistedConfig: Sendable, Equatable, Codable {
+    public var host: String
+    public var port: Int
+    public var localAuthEnabled: Bool
+    public var retentionDays: Int
+    public var defaultProxyMode: UpstreamProxyMode
+    public var upstreamProxyOverrides: [UpstreamType: UpstreamProxyMode]
+    public var openAIAccounts: [OpenAIAccountConfig]
+    public var bailianAccounts: [BailianAccountConfig]
+    public var chatGPTAccounts: [ChatGPTAccountConfig]
+    public var primaryAccountIDs: [UpstreamType: String]
+    public var defaultUpstreams: ProtocolDefaultUpstreams
+    public var routingRules: [ModelRoutingRule]
+
+    public init(
+        host: String = "127.0.0.1",
+        port: Int = 8787,
+        localAuthEnabled: Bool = false,
+        retentionDays: Int = 90,
+        defaultProxyMode: UpstreamProxyMode = .systemDefault,
+        upstreamProxyOverrides: [UpstreamType: UpstreamProxyMode] = [:],
+        openAIAccounts: [OpenAIAccountConfig] = [],
+        bailianAccounts: [BailianAccountConfig] = [],
+        chatGPTAccounts: [ChatGPTAccountConfig] = [],
+        primaryAccountIDs: [UpstreamType: String] = [:],
+        defaultUpstreams: ProtocolDefaultUpstreams = ProtocolDefaultUpstreams(),
+        routingRules: [ModelRoutingRule] = []
+    ) {
+        self.host = host
+        self.port = port
+        self.localAuthEnabled = localAuthEnabled
+        self.retentionDays = max(1, retentionDays)
+        self.defaultProxyMode = defaultProxyMode
+        self.upstreamProxyOverrides = upstreamProxyOverrides
+        self.openAIAccounts = openAIAccounts
+        self.bailianAccounts = bailianAccounts
+        self.chatGPTAccounts = chatGPTAccounts
+        self.primaryAccountIDs = primaryAccountIDs
+        self.defaultUpstreams = defaultUpstreams
+        self.routingRules = routingRules
+    }
+}
+
+public struct RelayCredentials: Sendable, Equatable, Codable {
+    public var localBearerToken: String?
+    public var openAIAPIKeys: [String: String]
+    public var bailianAPIKeys: [String: String]
+    public var chatGPTTokens: [String: ChatGPTOAuthCredential]
+
+    public init(
+        localBearerToken: String? = nil,
+        openAIAPIKeys: [String: String] = [:],
+        bailianAPIKeys: [String: String] = [:],
+        chatGPTTokens: [String: ChatGPTOAuthCredential] = [:]
+    ) {
+        self.localBearerToken = localBearerToken
+        self.openAIAPIKeys = openAIAPIKeys
+        self.bailianAPIKeys = bailianAPIKeys
+        self.chatGPTTokens = chatGPTTokens
+    }
+
+    public var allSecrets: [String] {
+        var secrets: [String] = []
+        if let localBearerToken, !localBearerToken.isEmpty {
+            secrets.append(localBearerToken)
+        }
+        secrets.append(contentsOf: openAIAPIKeys.values.filter { !$0.isEmpty })
+        secrets.append(contentsOf: bailianAPIKeys.values.filter { !$0.isEmpty })
+        for cred in chatGPTTokens.values {
+            if !cred.accessToken.isEmpty {
+                secrets.append(cred.accessToken)
+            }
+            if let refresh = cred.refreshToken, !refresh.isEmpty {
+                secrets.append(refresh)
+            }
+        }
+        return secrets
+    }
+}
+
 public struct OpenAIUpstreamConfig: Sendable, Equatable, Codable {
     public var accountID: String
     public var baseURL: URL
@@ -19,8 +285,17 @@ public struct OpenAIUpstreamConfig: Sendable, Equatable, Codable {
 public struct RelayGatewayConfig: Sendable, Equatable {
     public var host: String
     public var port: Int
+    public var localAuthEnabled: Bool
     public var localBearerToken: String?
-    public var openAIUpstream: OpenAIUpstreamConfig?
+    public var openAIAccounts: [OpenAIAccountConfig]
+    public var bailianAccounts: [BailianAccountConfig]
+    public var chatGPTAccounts: [ChatGPTAccountConfig]
+    public var primaryAccountIDs: [UpstreamType: String]
+    public var defaultProxyMode: UpstreamProxyMode
+    public var upstreamProxyOverrides: [UpstreamType: UpstreamProxyMode]
+    public var defaultUpstreams: ProtocolDefaultUpstreams
+    public var routingRules: [ModelRoutingRule]
+    public var credentials: RelayCredentials
     public var dataDirectory: URL
     public var retentionDays: Int
     public var version: String
@@ -36,10 +311,58 @@ public struct RelayGatewayConfig: Sendable, Equatable {
     ) {
         self.host = host
         self.port = port
+        self.localAuthEnabled = !(localBearerToken?.isEmpty ?? true)
         self.localBearerToken = localBearerToken
-        self.openAIUpstream = openAIUpstream
+        if let openAIUpstream {
+            self.openAIAccounts = [
+                OpenAIAccountConfig(
+                    id: openAIUpstream.accountID,
+                    displayName: openAIUpstream.accountID,
+                    baseURL: openAIUpstream.baseURL
+                )
+            ]
+            self.credentials = RelayCredentials(
+                localBearerToken: localBearerToken,
+                openAIAPIKeys: [openAIUpstream.accountID: openAIUpstream.apiKey]
+            )
+            self.primaryAccountIDs = [.openAI: openAIUpstream.accountID]
+        } else {
+            self.openAIAccounts = []
+            self.credentials = RelayCredentials(localBearerToken: localBearerToken)
+            self.primaryAccountIDs = [:]
+        }
+        self.bailianAccounts = []
+        self.chatGPTAccounts = []
+        self.defaultProxyMode = .systemDefault
+        self.upstreamProxyOverrides = [:]
+        self.defaultUpstreams = ProtocolDefaultUpstreams()
+        self.routingRules = []
         self.dataDirectory = dataDirectory
         self.retentionDays = max(1, retentionDays)
+        self.version = version
+    }
+
+    public init(
+        persisted: RelayPersistedConfig,
+        credentials: RelayCredentials = RelayCredentials(),
+        dataDirectory: URL = RelayGatewayConfig.defaultDataDirectory,
+        version: String = RelayCoreVersion.current
+    ) {
+        self.host = persisted.host
+        self.port = persisted.port
+        self.localAuthEnabled = persisted.localAuthEnabled
+        self.localBearerToken = persisted.localAuthEnabled ? credentials.localBearerToken : nil
+        self.openAIAccounts = persisted.openAIAccounts
+        self.bailianAccounts = persisted.bailianAccounts
+        self.chatGPTAccounts = persisted.chatGPTAccounts
+        self.primaryAccountIDs = persisted.primaryAccountIDs
+        self.defaultProxyMode = persisted.defaultProxyMode
+        self.upstreamProxyOverrides = persisted.upstreamProxyOverrides
+        self.defaultUpstreams = persisted.defaultUpstreams
+        self.routingRules = persisted.routingRules
+        self.credentials = credentials
+        self.dataDirectory = dataDirectory
+        self.retentionDays = max(1, persisted.retentionDays)
         self.version = version
     }
 
