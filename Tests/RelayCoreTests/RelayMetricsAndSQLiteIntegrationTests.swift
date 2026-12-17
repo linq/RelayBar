@@ -416,6 +416,9 @@ struct RelayMetricsAndSQLiteIntegrationTests {
             let (_, resp429) = try await env.clientSession.data(for: req429)
             #expect((resp429 as? HTTPURLResponse)?.statusCode == 429)
 
+            // Advance past Ticket 04's default 60s 429 cooldown so subsequent requests reach upstream.
+            env.clock.advance(by: 61)
+
             // 2. 500 with plain text body containing Bearer token
             var req500 = URLRequest(url: url)
             req500.httpMethod = "POST"

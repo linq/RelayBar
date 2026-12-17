@@ -14,6 +14,7 @@ final class RequestMetricsObserver: @unchecked Sendable {
     private static let maxErrorBodyBytes = 4 * 1024
 
     private struct State {
+        var accountID: String
         var statusCode: Int?
         var responseIsEventStream: Bool?
         var firstTokenAt: Date?
@@ -22,6 +23,7 @@ final class RequestMetricsObserver: @unchecked Sendable {
         var sseLineBuffer = Data()
         var nonStreamBodyBuffer = Data()
         var errorBodyBuffer = Data()
+        var streamErrorMessage: String?
         var finalized = false
 
         func effectiveIsStreaming(requestedStreaming: Bool) -> Bool {
@@ -31,11 +33,16 @@ final class RequestMetricsObserver: @unchecked Sendable {
 
     private let metadata: InFlightRequestSnapshot
     private let initialMappedModel: String?
-    private let state = OSAllocatedUnfairLock<State>(initialState: State())
+    private let state: OSAllocatedUnfairLock<State>
 
     init(metadata: InFlightRequestSnapshot, initialMappedModel: String? = nil) {
         self.metadata = metadata
         self.initialMappedModel = initialMappedModel
+        self.state = OSAllocatedUnfairLock(initialState: State(accountID: metadata.accountID))
+    }
+
+    func updateAccountID(_ accountID: String) {
+        state.withLock { $0.accountID = accountID }
     }
 
     func recordHead(statusCode: Int, contentType: String?) {
@@ -105,7 +112,7 @@ final class RequestMetricsObserver: @unchecked Sendable {
                 statusCode: finalStatusCode,
                 errorBody: errorBodySnapshot,
                 transportError: transportError,
-                explicitMessage: explicitErrorMessage,
+                explicitMessage: explicitErrorMessage ?? state.streamErrorMessage,
                 knownSecrets: knownSecrets
             )
             let totalSeconds = max(0, completedAt.timeIntervalSince(metadata.startedAt))
@@ -161,7 +168,7 @@ final class RequestMetricsObserver: @unchecked Sendable {
                 isStreaming: isStreaming,
                 route: metadata.route,
                 upstreamType: metadata.upstreamType,
-                accountID: metadata.accountID,
+                accountID: state.accountID,
                 requestedModel: metadata.requestedModel,
                 mappedModel: state.mappedModel ?? initialMappedModel ?? metadata.requestedModel,
                 statusCode: finalStatusCode,
@@ -199,6 +206,10 @@ final class RequestMetricsObserver: @unchecked Sendable {
               let json = try? JSONSerialization.jsonObject(with: jsonData) as? [String: Any]
         else {
             return
+        }
+
+        if let streamErr = extractMidStreamErrorMessage(from: json) {
+            state.streamErrorMessage = streamErr
         }
 
         switch protocolKind {
@@ -250,6 +261,10 @@ final class RequestMetricsObserver: @unchecked Sendable {
         if let model = json["model"] as? String, !model.isEmpty {
             state.mappedModel = model
         }
+        if let streamErr = extractMidStreamErrorMessage(from: json) {
+            state.streamErrorMessage = streamErr
+        }
+
         switch protocolKind {
         case .openAIChatCompletions:
             extractChatCompletionsUsage(from: json, into: &state.usage)
@@ -369,6 +384,45 @@ final class RequestMetricsObserver: @unchecked Sendable {
         if usage.cacheCreationTokens != nil || usage.cacheReadTokens != nil {
             usage.cachedTokens = (usage.cacheCreationTokens ?? 0) + (usage.cacheReadTokens ?? 0)
         }
+    }
+
+    private static func extractMidStreamErrorMessage(from json: [String: Any]) -> String? {
+        let eventType = (json["type"] as? String)?.lowercased()
+        if eventType == "error" {
+            if let errDict = json["error"] as? [String: Any],
+               let msg = errDict["message"] as? String, !msg.isEmpty
+            {
+                return msg
+            }
+            if let msg = json["message"] as? String, !msg.isEmpty {
+                return msg
+            }
+            return "Upstream stream error"
+        }
+        if eventType == "response.failed" {
+            if let respDict = json["response"] as? [String: Any],
+               let errDict = respDict["error"] as? [String: Any],
+               let msg = errDict["message"] as? String, !msg.isEmpty
+            {
+                return msg
+            }
+            if let errDict = json["error"] as? [String: Any],
+               let msg = errDict["message"] as? String, !msg.isEmpty
+            {
+                return msg
+            }
+            return "Upstream response failed"
+        }
+        if let errDict = json["error"] as? [String: Any] {
+            if let msg = errDict["message"] as? String, !msg.isEmpty {
+                return msg
+            }
+            if let type = errDict["type"] as? String, !type.isEmpty {
+                return type
+            }
+            return "Upstream stream error"
+        }
+        return nil
     }
 
     private static func intValue(_ value: Any?) -> Int? {

@@ -221,6 +221,7 @@ public struct RelayStatusSnapshot: Sendable, Codable, Equatable {
     public let inFlightRequests: [InFlightRequestSnapshot]
     public let recentRequests: [RequestMetricRecord]
     public let todaySummary: TodayMetricsSummary
+    public let accountHealth: [AccountHealthSnapshot]
 
     enum CodingKeys: String, CodingKey {
         case isRunning = "is_running"
@@ -231,6 +232,7 @@ public struct RelayStatusSnapshot: Sendable, Codable, Equatable {
         case inFlightRequests = "in_flight_requests"
         case recentRequests = "recent_requests"
         case todaySummary = "today_summary"
+        case accountHealth = "account_health"
     }
 
     public init(
@@ -241,7 +243,8 @@ public struct RelayStatusSnapshot: Sendable, Codable, Equatable {
         generatedAt: Date,
         inFlightRequests: [InFlightRequestSnapshot],
         recentRequests: [RequestMetricRecord],
-        todaySummary: TodayMetricsSummary
+        todaySummary: TodayMetricsSummary,
+        accountHealth: [AccountHealthSnapshot] = []
     ) {
         self.isRunning = isRunning
         self.host = host
@@ -251,5 +254,19 @@ public struct RelayStatusSnapshot: Sendable, Codable, Equatable {
         self.inFlightRequests = inFlightRequests
         self.recentRequests = recentRequests
         self.todaySummary = todaySummary
+        self.accountHealth = accountHealth
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.isRunning = try container.decode(Bool.self, forKey: .isRunning)
+        self.host = try container.decode(String.self, forKey: .host)
+        self.port = try container.decodeIfPresent(Int.self, forKey: .port)
+        self.version = try container.decode(String.self, forKey: .version)
+        self.generatedAt = try container.decode(Date.self, forKey: .generatedAt)
+        self.inFlightRequests = try container.decode([InFlightRequestSnapshot].self, forKey: .inFlightRequests)
+        self.recentRequests = try container.decode([RequestMetricRecord].self, forKey: .recentRequests)
+        self.todaySummary = try container.decode(TodayMetricsSummary.self, forKey: .todaySummary)
+        self.accountHealth = try container.decodeIfPresent([AccountHealthSnapshot].self, forKey: .accountHealth) ?? []
     }
 }

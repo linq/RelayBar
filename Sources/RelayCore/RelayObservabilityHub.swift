@@ -19,6 +19,7 @@ final class RelayObservabilityHub: @unchecked Sendable {
         var inFlight: [InFlightRequestSnapshot] = []
         var store: SQLiteMetricsStore?
         var subscribers: [UUID: Subscriber] = [:]
+        var accountHealthProvider: (@Sendable (Date) -> [AccountHealthSnapshot])?
     }
 
     private let clock: any RelayClock
@@ -76,11 +77,43 @@ final class RelayObservabilityHub: @unchecked Sendable {
         broadcastCurrentSnapshot()
     }
 
+    func setAccountHealthProvider(_ provider: (@Sendable (Date) -> [AccountHealthSnapshot])?) {
+        state.withLock { $0.accountHealthProvider = provider }
+    }
+
+    func notifyStateChanged() {
+        broadcastCurrentSnapshot()
+    }
+
     func beginRequest(_ request: InFlightRequestSnapshot) {
         state.withLock { state in
             state.inFlight.insert(request, at: 0)
         }
         broadcastCurrentSnapshot()
+    }
+
+    func updateInFlightAccount(requestID: String, accountID: String) {
+        let updated = state.withLock { state -> Bool in
+            guard let index = state.inFlight.firstIndex(where: { $0.id == requestID }) else {
+                return false
+            }
+            let current = state.inFlight[index]
+            state.inFlight[index] = InFlightRequestSnapshot(
+                id: current.id,
+                startedAt: current.startedAt,
+                protocolKind: current.protocolKind,
+                transport: current.transport,
+                isStreaming: current.isStreaming,
+                route: current.route,
+                upstreamType: current.upstreamType,
+                accountID: accountID,
+                requestedModel: current.requestedModel
+            )
+            return true
+        }
+        if updated {
+            broadcastCurrentSnapshot()
+        }
     }
 
     func completeRequest(_ record: RequestMetricRecord) {
@@ -132,7 +165,8 @@ final class RelayObservabilityHub: @unchecked Sendable {
                 port: state.port,
                 version: state.version,
                 inFlight: state.inFlight,
-                store: state.store
+                store: state.store,
+                accountHealthProvider: state.accountHealthProvider
             )
         }
 
@@ -151,6 +185,8 @@ final class RelayObservabilityHub: @unchecked Sendable {
             summary = .empty
         }
 
+        let accountHealth = meta.accountHealthProvider?(now) ?? []
+
         return RelayStatusSnapshot(
             isRunning: meta.isRunning,
             host: meta.host,
@@ -159,7 +195,8 @@ final class RelayObservabilityHub: @unchecked Sendable {
             generatedAt: now,
             inFlightRequests: meta.inFlight,
             recentRequests: recent,
-            todaySummary: summary
+            todaySummary: summary,
+            accountHealth: accountHealth
         )
     }
 
@@ -223,7 +260,8 @@ final class RelayObservabilityHub: @unchecked Sendable {
                     generatedAt: baseSnapshot.generatedAt,
                     inFlightRequests: baseSnapshot.inFlightRequests,
                     recentRequests: Array(baseSnapshot.recentRequests.prefix(subscriber.recentLimit)),
-                    todaySummary: baseSnapshot.todaySummary
+                    todaySummary: baseSnapshot.todaySummary,
+                    accountHealth: baseSnapshot.accountHealth
                 )
                 subscriber.continuation.yield(tailored)
             }
