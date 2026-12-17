@@ -83,9 +83,65 @@ enum SnapshotVerificationExporter {
             colorScheme: .dark
         )
 
-        // Main window shell renders (Dark & Light)
-        try exportMainWindow(name: "window-dark.png", directory: directory, colorScheme: .dark)
-        try exportMainWindow(name: "window-light.png", directory: directory, colorScheme: .light)
+        // Main window renders (Overview across time ranges + Request Logs with filters & inspector, Dark & Light)
+        try exportMainWindow(
+            name: "window-overview-dark-today.png",
+            directory: directory,
+            colorScheme: .dark,
+            tab: .overview,
+            overviewRange: .today
+        )
+        try exportMainWindow(
+            name: "window-overview-light-today.png",
+            directory: directory,
+            colorScheme: .light,
+            tab: .overview,
+            overviewRange: .today
+        )
+        try exportMainWindow(
+            name: "window-overview-dark-30d.png",
+            directory: directory,
+            colorScheme: .dark,
+            tab: .overview,
+            overviewRange: .last30Days
+        )
+        try exportMainWindow(
+            name: "window-overview-light-7d.png",
+            directory: directory,
+            colorScheme: .light,
+            tab: .overview,
+            overviewRange: .last7Days
+        )
+        try exportMainWindow(
+            name: "window-requests-dark.png",
+            directory: directory,
+            colorScheme: .dark,
+            tab: .requests,
+            selectedRecordID: "req-ws-07"
+        )
+        try exportMainWindow(
+            name: "window-requests-light.png",
+            directory: directory,
+            colorScheme: .light,
+            tab: .requests,
+            selectedRecordID: "req-02"
+        )
+        try exportMainWindow(
+            name: "window-requests-dark-errors.png",
+            directory: directory,
+            colorScheme: .dark,
+            tab: .requests,
+            logFilter: RequestLogFilter(status: .error, timeRange: .all),
+            selectedRecordID: "req-05"
+        )
+        try exportMainWindow(
+            name: "window-requests-light-errors.png",
+            directory: directory,
+            colorScheme: .light,
+            tab: .requests,
+            logFilter: RequestLogFilter(status: .error, timeRange: .all),
+            selectedRecordID: "req-05"
+        )
     }
 
     private static func exportPanel(
@@ -194,13 +250,18 @@ enum SnapshotVerificationExporter {
     private static func exportMainWindow(
         name: String,
         directory: URL,
-        colorScheme: ColorScheme
+        colorScheme: ColorScheme,
+        tab: MainWindowTab = .overview,
+        overviewRange: MetricsTimeRange = .today,
+        logFilter: RequestLogFilter? = nil,
+        selectedRecordID: String? = nil
     ) throws {
         let vm = AppViewModel(
             options: AppLaunchOptions(
                 appearanceOverride: colorScheme == .dark ? .dark : .light,
                 openPanelOnLaunch: false,
                 openWindowOnLaunch: false,
+                initialWindowTab: tab,
                 useDemoData: true,
                 demoFiveHourQuota: 82,
                 demoGatewayState: .active,
@@ -208,23 +269,57 @@ enum SnapshotVerificationExporter {
                 exportSnapshotsDirectory: nil
             )
         )
-        let windowView = ZStack(alignment: .topLeading) {
-            MainWindowShellView(viewModel: vm)
-                .frame(width: 800, height: 610)
-
-            // Simulated macOS traffic lights at standard top-left inset to verify alignment
-            HStack(spacing: 8) {
-                Circle().fill(Color(red: 1.0, green: 0.37, blue: 0.34)).frame(width: 12, height: 12)
-                Circle().fill(Color(red: 1.0, green: 0.74, blue: 0.18)).frame(width: 12, height: 12)
-                Circle().fill(Color(red: 0.15, green: 0.79, blue: 0.25)).frame(width: 12, height: 12)
-            }
-            .padding(.leading, 20)
-            .padding(.top, 20)
+        vm.selectMainWindowTab(tab)
+        vm.setOverviewRange(overviewRange)
+        if let logFilter {
+            vm.logFilter = logFilter
+            vm.refreshRequestLogs()
         }
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .environment(\.colorScheme, colorScheme)
+        if let selectedRecordID {
+            vm.selectedLogRecordID = selectedRecordID
+        }
 
-        try renderSwiftUIView(windowView, to: directory.appendingPathComponent(name))
+        let window = NSWindow(
+            contentRect: NSRect(origin: .zero, size: MainWindowController.defaultSize),
+            styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = "RelayBar"
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.isMovableByWindowBackground = true
+        window.backgroundColor = LunarColors.dynamicWindowBackground
+        window.appearance = NSAppearance(named: colorScheme == .dark ? .darkAqua : .aqua)
+
+        let hostingView = NSHostingView(
+            rootView: MainWindowShellView(viewModel: vm)
+                .environment(\.colorScheme, colorScheme)
+        )
+        hostingView.safeAreaRegions = []
+        hostingView.frame = NSRect(origin: .zero, size: MainWindowController.defaultSize)
+        window.contentView = hostingView
+        window.orderBack(nil)
+
+        // Pump main run loop so SwiftUI + AppKit ScrollViews, Menus, TextFields, and traffic lights lay out cleanly
+        for _ in 0..<5 {
+            window.layoutIfNeeded()
+            hostingView.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        }
+
+        let captureView = window.contentView?.superview ?? hostingView
+        captureView.layoutSubtreeIfNeeded()
+        try renderAppKitView(captureView, to: directory.appendingPathComponent(name))
+        window.orderOut(nil)
+    }
+
+    private static func renderAppKitView(_ view: NSView, to url: URL) throws {
+        let bounds = view.bounds
+        guard let rep = view.bitmapImageRepForCachingDisplay(in: bounds) else { return }
+        view.cacheDisplay(in: bounds, to: rep)
+        guard let data = rep.representation(using: .png, properties: [:]) else { return }
+        try data.write(to: url)
     }
 
     private static func renderSwiftUIView<V: View>(_ view: V, to url: URL) throws {

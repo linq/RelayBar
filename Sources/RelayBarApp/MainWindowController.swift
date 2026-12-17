@@ -20,13 +20,20 @@ final class MainWindowController: NSObject, NSWindowDelegate {
 
     func showWindow(selecting tab: MainWindowTab? = nil) {
         if let tab {
-            viewModel.selectedTab = tab
+            viewModel.selectMainWindowTab(tab)
+        } else {
+            viewModel.selectMainWindowTab(viewModel.selectedTab)
         }
 
         let window = ensureWindow()
         window.appearance = NSApp.appearance
+        viewModel.setMainWindowVisible(true)
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        viewModel.setMainWindowVisible(false)
     }
 
     private func ensureWindow() -> NSWindow {
@@ -73,24 +80,25 @@ struct MainWindowShellView: View {
 
             VStack(spacing: 0) {
                 headerBar(palette: palette)
-                    .padding(.top, 14)
+                    .padding(.top, 8)
                     .padding(.horizontal, 20)
 
                 tabContent(palette: palette)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .padding(.horizontal, 24)
-                    .padding(.vertical, 16)
+                    .padding(.top, 8)
+                    .padding(.bottom, 12)
 
                 bottomTabBar(palette: palette)
-                    .padding(.bottom, 16)
+                    .padding(.bottom, 15)
             }
         }
         .ignoresSafeArea()
     }
 
     private func headerBar(palette: LunarPalette) -> some View {
-        ZStack {
-            VStack(spacing: 3) {
+        ZStack(alignment: .top) {
+            VStack(spacing: 2.5) {
                 Text("RELAYBAR")
                     .font(LunarTypography.wordmark())
                     .tracking(3.0)
@@ -131,19 +139,33 @@ struct MainWindowShellView: View {
                     )
                 }
                 .buttonStyle(.plain)
+                .padding(.top, 2)
             }
         }
-        .frame(height: 44)
+        .frame(height: 42)
     }
 
     private func tabContent(palette: LunarPalette) -> some View {
+        Group {
+            switch viewModel.selectedTab {
+            case .overview:
+                OverviewPageView(viewModel: viewModel)
+            case .requests:
+                RequestLogsPageView(viewModel: viewModel)
+            case .upstreams, .settings:
+                placeholderTabView(tab: viewModel.selectedTab, palette: palette)
+            }
+        }
+    }
+
+    private func placeholderTabView(tab: MainWindowTab, palette: LunarPalette) -> some View {
         VStack(spacing: 12) {
             Spacer()
-            Image(systemName: viewModel.selectedTab.systemImage)
+            Image(systemName: tab.systemImage)
                 .font(.system(size: 28, weight: .medium))
                 .foregroundStyle(palette.accentGoldText)
 
-            Text(viewModel.selectedTab.title)
+            Text(tab.title)
                 .font(.system(size: 18, weight: .bold, design: .rounded))
                 .foregroundStyle(palette.textPrimary)
 
@@ -155,31 +177,47 @@ struct MainWindowShellView: View {
     }
 
     private func bottomTabBar(palette: LunarPalette) -> some View {
-        HStack(spacing: 4) {
+        let todayErrors = viewModel.snapshot.todaySummary.errorCount
+
+        return HStack(spacing: 4) {
             ForEach(MainWindowTab.allCases) { tab in
                 let isSelected = viewModel.selectedTab == tab
                 Button {
                     withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
-                        viewModel.selectedTab = tab
+                        viewModel.selectMainWindowTab(tab)
                     }
                 } label: {
-                    Text(tab.title)
-                        .font(LunarTypography.body())
-                        .foregroundStyle(isSelected ? palette.textPrimary : palette.textSecondary)
-                        .padding(.horizontal, 14)
-                        .frame(height: 28)
-                        .background {
-                            if isSelected {
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .fill(palette.tabActiveFill)
-                                    .shadow(
-                                        color: palette.isDark ? .clear : palette.shadowTint,
-                                        radius: 3,
-                                        y: 1
-                                    )
-                                    .matchedGeometryEffect(id: "activeTab", in: tabNamespace)
-                            }
+                    HStack(spacing: 5) {
+                        Text(tab.title)
+                            .font(LunarTypography.body())
+                            .foregroundStyle(isSelected ? palette.textPrimary : palette.textSecondary)
+
+                        if tab == .requests, todayErrors > 0 {
+                            Text("\(min(todayErrors, 99))")
+                                .font(LunarTypography.metricDigit(size: 9.5, weight: .bold))
+                                .foregroundStyle(palette.inkOnFilledAccent)
+                                .padding(.horizontal, 4.5)
+                                .frame(minWidth: 16, minHeight: 16)
+                                .background(
+                                    Capsule(style: .circular)
+                                        .fill(palette.coral)
+                                )
                         }
+                    }
+                    .padding(.horizontal, 14)
+                    .frame(height: 28)
+                    .background {
+                        if isSelected {
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(palette.tabActiveFill)
+                                .shadow(
+                                    color: palette.isDark ? .clear : palette.shadowTint,
+                                    radius: 3,
+                                    y: 1
+                                )
+                                .matchedGeometryEffect(id: "activeTab", in: tabNamespace)
+                        }
+                    }
                 }
                 .buttonStyle(.plain)
             }

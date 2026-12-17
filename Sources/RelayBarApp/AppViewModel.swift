@@ -51,9 +51,17 @@ final class AppViewModel {
     private var streamTask: Task<Void, Never>?
     private var panelTickerTask: Task<Void, Never>?
     private var copyResetTask: Task<Void, Never>?
+    private var overviewQueryTask: Task<Void, Never>?
+    private var logsQueryTask: Task<Void, Never>?
+    private var isMainWindowVisible: Bool = false
 
     var snapshot: RelayStatusSnapshot
     var selectedTab: MainWindowTab = .overview
+    var selectedOverviewRange: MetricsTimeRange = .today
+    var overviewSummary: OverviewMetricsSummary = .empty(for: .today)
+    var logFilter: RequestLogFilter = RequestLogFilter(timeRange: .all, limit: 200)
+    var logQueryResult: RequestHistoryQueryResult = .empty
+    var selectedLogRecordID: String?
     var isTogglingGateway: Bool = false
     var isRefreshingQuota: Bool = false
     var justCopiedBaseURL: Bool = false
@@ -75,10 +83,22 @@ final class AppViewModel {
         self.gateway = RelayGateway(config: loadedConfig)
 
         if options.useDemoData {
+            let now = Date()
             self.snapshot = DemoSnapshotFactory.makeSnapshot(
                 fiveHourRemaining: options.demoFiveHourQuota,
-                state: options.demoGatewayState
+                state: options.demoGatewayState,
+                now: now
             )
+            self.overviewSummary = DemoSnapshotFactory.makeDemoOverviewSummary(
+                range: .today,
+                now: now
+            )
+            let demoLogs = DemoSnapshotFactory.filterDemoHistory(
+                filter: self.logFilter,
+                now: now
+            )
+            self.logQueryResult = demoLogs
+            self.selectedLogRecordID = demoLogs.records.first?.id
         } else {
             self.snapshot = RelayStatusSnapshot(
                 isRunning: false,
@@ -153,6 +173,22 @@ final class AppViewModel {
         Array(snapshot.recentRequests.prefix(6))
     }
 
+    var selectedLogRecord: RequestMetricRecord? {
+        if let selectedLogRecordID,
+           let matched = logQueryResult.records.first(where: { $0.id == selectedLogRecordID })
+        {
+            return matched
+        }
+        return logQueryResult.records.first
+    }
+
+    var hasActiveLogFilters: Bool {
+        logFilter.upstreamType != nil
+            || logFilter.status != .all
+            || logFilter.timeRange != .all
+            || !(logFilter.modelQuery?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+    }
+
     // MARK: - Lifecycle
 
     func boot() {
@@ -184,6 +220,113 @@ final class AppViewModel {
         }
     }
 
+    func setMainWindowVisible(_ visible: Bool) {
+        isMainWindowVisible = visible
+        if visible {
+            panelNow = Date()
+            refreshOverviewMetrics()
+            refreshRequestLogs()
+        }
+    }
+
+    func selectMainWindowTab(_ tab: MainWindowTab) {
+        selectedTab = tab
+        switch tab {
+        case .overview:
+            refreshOverviewMetrics()
+        case .requests:
+            refreshRequestLogs()
+        case .upstreams, .settings:
+            break
+        }
+    }
+
+    func setOverviewRange(_ range: MetricsTimeRange) {
+        guard selectedOverviewRange != range else { return }
+        selectedOverviewRange = range
+        refreshOverviewMetrics()
+    }
+
+    func refreshOverviewMetrics() {
+        let range = selectedOverviewRange
+        if isDemoMode {
+            overviewSummary = DemoSnapshotFactory.makeDemoOverviewSummary(range: range, now: panelNow)
+            return
+        }
+
+        overviewQueryTask?.cancel()
+        let gateway = self.gateway
+        overviewQueryTask = Task { [weak self] in
+            guard let summary = try? await gateway.overviewMetrics(range: range) else { return }
+            guard !Task.isCancelled else { return }
+            self?.overviewSummary = summary
+        }
+    }
+
+    func refreshRequestLogs() {
+        let filter = logFilter
+        if isDemoMode {
+            let result = DemoSnapshotFactory.filterDemoHistory(filter: filter, now: panelNow)
+            applyLogQueryResult(result)
+            return
+        }
+
+        logsQueryTask?.cancel()
+        let gateway = self.gateway
+        logsQueryTask = Task { [weak self] in
+            guard let result = try? await gateway.queryRequestHistory(filter: filter) else { return }
+            guard !Task.isCancelled else { return }
+            self?.applyLogQueryResult(result)
+        }
+    }
+
+    func updateLogFilter(_ mutate: (inout RequestLogFilter) -> Void) {
+        var next = logFilter
+        mutate(&next)
+        next.offset = 0
+        guard next != logFilter else { return }
+        logFilter = next
+        refreshRequestLogs()
+    }
+
+    func resetLogFilters() {
+        logFilter = RequestLogFilter(timeRange: .all, limit: 200)
+        refreshRequestLogs()
+    }
+
+    func openRequestLogs(upstream: UpstreamType? = nil, model: String? = nil) {
+        logFilter = RequestLogFilter(
+            upstreamType: upstream,
+            modelQuery: model,
+            status: .all,
+            timeRange: logTimeRangeMatchingOverview(),
+            limit: 200
+        )
+        selectedTab = .requests
+        refreshRequestLogs()
+    }
+
+    private func logTimeRangeMatchingOverview() -> RequestLogTimeRange {
+        switch selectedOverviewRange {
+        case .today:
+            return .today
+        case .last7Days:
+            return .last7Days
+        case .last30Days:
+            return .last30Days
+        }
+    }
+
+    private func applyLogQueryResult(_ result: RequestHistoryQueryResult) {
+        logQueryResult = result
+        if let currentID = selectedLogRecordID,
+           result.records.contains(where: { $0.id == currentID })
+        {
+            return
+        }
+        selectedLogRecordID = result.records.first?.id
+    }
+
     func shutdownSynchronously() {
         streamTask?.cancel()
         streamTask = nil
@@ -191,6 +334,10 @@ final class AppViewModel {
         panelTickerTask = nil
         copyResetTask?.cancel()
         copyResetTask = nil
+        overviewQueryTask?.cancel()
+        overviewQueryTask = nil
+        logsQueryTask?.cancel()
+        logsQueryTask = nil
 
         guard !isDemoMode else { return }
         let gateway = self.gateway
@@ -217,6 +364,13 @@ final class AppViewModel {
     private func applySnapshot(_ next: RelayStatusSnapshot) {
         self.snapshot = next
         self.onStatusChange?()
+        if isMainWindowVisible {
+            if selectedTab == .overview {
+                refreshOverviewMetrics()
+            } else if selectedTab == .requests {
+                refreshRequestLogs()
+            }
+        }
     }
 
     // MARK: - Commands

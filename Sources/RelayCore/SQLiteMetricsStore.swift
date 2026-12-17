@@ -279,6 +279,13 @@ final class SQLiteMetricsStore: @unchecked Sendable {
         }
     }
 
+    func withOpenDatabase<T: Sendable>(_ body: @Sendable (OpaquePointer) throws -> T) throws -> T {
+        try connection.withLock { box in
+            let db = try requireOpenDB(box.handle)
+            return try body(db)
+        }
+    }
+
     private func requireOpenDB(_ db: OpaquePointer?) throws -> OpaquePointer {
         guard let db else {
             throw SQLiteMetricsStoreError.openFailed(message: "Database connection is closed")
@@ -301,11 +308,11 @@ final class SQLiteMetricsStore: @unchecked Sendable {
         }
     }
 
-    private func lastErrorMessage(_ db: OpaquePointer) -> String {
+    func lastErrorMessage(_ db: OpaquePointer) -> String {
         sqlite3_errmsg(db).map { String(cString: $0) } ?? "Unknown SQLite error"
     }
 
-    private func bindText(_ stmt: OpaquePointer, index: Int32, value: String) {
+    func bindText(_ stmt: OpaquePointer, index: Int32, value: String) {
         sqlite3_bind_text(stmt, index, value, -1, Self.sqliteTransient)
     }
 
@@ -333,26 +340,26 @@ final class SQLiteMetricsStore: @unchecked Sendable {
         }
     }
 
-    private static func columnString(_ stmt: OpaquePointer, index: Int32) -> String {
+    static func columnString(_ stmt: OpaquePointer, index: Int32) -> String {
         sqlite3_column_text(stmt, index).map { String(cString: $0) } ?? ""
     }
 
-    private static func columnOptionalString(_ stmt: OpaquePointer, index: Int32) -> String? {
+    static func columnOptionalString(_ stmt: OpaquePointer, index: Int32) -> String? {
         guard sqlite3_column_type(stmt, index) != SQLITE_NULL else { return nil }
         return sqlite3_column_text(stmt, index).map { String(cString: $0) }
     }
 
-    private static func columnOptionalInt(_ stmt: OpaquePointer, index: Int32) -> Int? {
+    static func columnOptionalInt(_ stmt: OpaquePointer, index: Int32) -> Int? {
         guard sqlite3_column_type(stmt, index) != SQLITE_NULL else { return nil }
         return Int(sqlite3_column_int64(stmt, index))
     }
 
-    private static func columnOptionalDouble(_ stmt: OpaquePointer, index: Int32) -> Double? {
+    static func columnOptionalDouble(_ stmt: OpaquePointer, index: Int32) -> Double? {
         guard sqlite3_column_type(stmt, index) != SQLITE_NULL else { return nil }
         return sqlite3_column_double(stmt, index)
     }
 
-    private static func decodeRow(_ stmt: OpaquePointer) -> RequestMetricRecord {
+    static func decodeRow(_ stmt: OpaquePointer) -> RequestMetricRecord {
         let id = columnString(stmt, index: 0)
         let createdAt = Date(timeIntervalSince1970: sqlite3_column_double(stmt, 1))
         let protocolRaw = columnString(stmt, index: 2)
