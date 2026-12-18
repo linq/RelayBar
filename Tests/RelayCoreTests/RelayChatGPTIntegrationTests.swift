@@ -303,6 +303,8 @@ struct RelayChatGPTIntegrationTests {
         let clock = ManualClock(initialDate: Date(timeIntervalSince1970: 1_760_200_000))
         let primaryResetEpoch = Int(clock.now.timeIntervalSince1970) + 14_400
         let requestCount = LockedIntBox()
+        let (completionGateStream, completionGateContinuation) = AsyncStream<Void>.makeStream()
+        defer { completionGateContinuation.finish() }
 
         let codexStub = StubHTTPServer { req, writer in
             let count = requestCount.increment()
@@ -317,11 +319,9 @@ struct RelayChatGPTIntegrationTests {
                     ("x-codex-secondary-reset-after-seconds", "172800"),
                 ]
                 try await writer.writeHead(status: .ok, headers: headers)
-                try await Task.sleep(for: .milliseconds(30))
                 clock.advance(by: 0.20)
                 try await writer.writeChunk("event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"Hello \"}\n\n")
-                try await Task.sleep(for: .milliseconds(30))
-                clock.advance(by: 0.50)
+                for await _ in completionGateStream { break }
                 try await writer.writeChunk("""
                 event: response.completed
                 data: {"type":"response.completed","response":{"id":"resp_codex_1","model":"gpt-5.3-codex","usage":{"input_tokens":120,"output_tokens":40,"input_tokens_details":{"cached_tokens":30}}}}
@@ -403,9 +403,21 @@ struct RelayChatGPTIntegrationTests {
             """.utf8)
 
             let t0 = clock.now
-            let (data1, resp1) = try await client.data(for: req1)
+            let (bytes1, resp1) = try await client.bytes(for: req1)
             #expect((resp1 as? HTTPURLResponse)?.statusCode == 200)
-            #expect(String(data: data1, encoding: .utf8)?.contains("response.completed") == true)
+            var receivedLines: [String] = []
+            var releasedCompletion = false
+            for try await line in bytes1.lines {
+                receivedLines.append(line)
+                if !releasedCompletion && line.contains("\"Hello \"") {
+                    releasedCompletion = true
+                    clock.advance(by: 0.50)
+                    completionGateContinuation.yield()
+                    completionGateContinuation.finish()
+                }
+            }
+            #expect(releasedCompletion)
+            #expect(receivedLines.joined(separator: "\n").contains("response.completed"))
 
             let recorded1 = try #require(codexStub.recordedRequests.first)
             #expect(recorded1.uri == "/backend-api/codex/responses")
