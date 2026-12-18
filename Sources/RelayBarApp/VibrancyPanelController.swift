@@ -1,7 +1,55 @@
 import AppKit
+import QuartzCore
 import SwiftUI
 
-private final class FloatingVibrancyPanel: NSPanel {
+/// Geometry constants for borderless floating vibrancy panels with soft outer cutout drop shadows.
+/// Matches Lunar / Yuin's proven macOS 26+ vibrancy shell metrics.
+enum LunarVibrancyMetrics {
+    static let panelWidth: CGFloat = 320
+    static let cornerRadius: CGFloat = 18
+    static let minPanelHeight: CGFloat = 160
+    static let maxPanelHeight: CGFloat = 620
+    static let shadowHorizontalPadding: CGFloat = 22
+    static let shadowTopPadding: CGFloat = 12
+    static let shadowBottomPadding: CGFloat = 28
+    static let shadowRadius: CGFloat = 10
+    static let shadowOffset = CGSize(width: 0, height: -6)
+    static let nsShadowColor = NSColor(srgbRed: 0.112, green: 0.110, blue: 0.120, alpha: 1.0)
+
+    static func paddedPanelSize(for cardSize: NSSize) -> NSSize {
+        NSSize(
+            width: cardSize.width + shadowHorizontalPadding * 2,
+            height: cardSize.height + shadowTopPadding + shadowBottomPadding
+        )
+    }
+
+    static func cardRect(in containerSize: NSSize) -> NSRect {
+        NSRect(
+            x: shadowHorizontalPadding,
+            y: shadowBottomPadding,
+            width: max(0, containerSize.width - shadowHorizontalPadding * 2),
+            height: max(0, containerSize.height - shadowTopPadding - shadowBottomPadding)
+        )
+    }
+
+    static func screenCardRect(for panelFrame: NSRect) -> NSRect {
+        NSRect(
+            x: panelFrame.minX + shadowHorizontalPadding,
+            y: panelFrame.minY + shadowBottomPadding,
+            width: max(0, panelFrame.width - shadowHorizontalPadding * 2),
+            height: max(0, panelFrame.height - shadowTopPadding - shadowBottomPadding)
+        )
+    }
+
+    static func panelOrigin(forCardOrigin cardOrigin: NSPoint) -> NSPoint {
+        NSPoint(
+            x: cardOrigin.x - shadowHorizontalPadding,
+            y: cardOrigin.y - shadowBottomPadding
+        )
+    }
+}
+
+final class FloatingVibrancyPanel: NSPanel {
     var onEscapeKey: (() -> Void)?
 
     override var canBecomeKey: Bool { true }
@@ -16,106 +64,38 @@ private final class FloatingVibrancyPanel: NSPanel {
     }
 }
 
+/// Renders a soft outer drop shadow strictly outside `cardRect` via an `.evenOdd` cutout mask
+/// so borderless panels can disable WindowServer's `hasShadow` rim without muddying vibrancy glass.
 @MainActor
-private enum VibrancyMaskFactory {
-    /// Generates a 9-slice stretchable continuous squircle mask for `NSVisualEffectView.maskImage`.
-    /// Avoiding `layer.cornerRadius` / `material = .popover` prevents macOS 26+ circular-curve
-    /// clipping, dark 1px outer rings, and diagonal specular glare artifacts.
-    static func makeContinuousSquircleMask(cornerRadius: CGFloat) -> NSImage? {
-        let cap = ceil(cornerRadius * 1.55)
-        let dimension = cap * 2 + 2
-        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-            .fill(Color.black)
-            .frame(width: dimension, height: dimension)
+final class LunarCutoutShadowView: NSView {
+    let cornerRadius: CGFloat
+    let shadowLayer = CAShapeLayer()
+    let cutoutMaskLayer = CAShapeLayer()
 
-        let renderer = ImageRenderer(content: shape)
-        renderer.scale = NSScreen.main?.backingScaleFactor ?? 2.0
-
-        guard let cgImage = renderer.cgImage else {
-            return nil
-        }
-
-        let maskImage = NSImage(
-            cgImage: cgImage,
-            size: NSSize(width: dimension, height: dimension)
-        )
-        maskImage.capInsets = NSEdgeInsets(top: cap, left: cap, bottom: cap, right: cap)
-        maskImage.resizingMode = .stretch
-        return maskImage
-    }
-}
-
-@MainActor
-private final class PanelBackdropContainerView: NSView {
-    private let cornerRadius: CGFloat
-    private let shadowView = ShadowCutoutView()
-
-    private(set) var cardRect: NSRect = .zero
-
-    init(frame: NSRect, cornerRadius: CGFloat) {
+    init(frame frameRect: NSRect, cornerRadius: CGFloat = LunarVibrancyMetrics.cornerRadius) {
         self.cornerRadius = cornerRadius
-        super.init(frame: frame)
-        wantsLayer = true
-        layer?.backgroundColor = NSColor.clear.cgColor
-        layer?.masksToBounds = false
-
-        shadowView.frame = bounds
-        shadowView.autoresizingMask = [.width, .height]
-        addSubview(shadowView)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    func updateCardRect(_ rect: NSRect) {
-        cardRect = rect
-        shadowView.frame = bounds
-        shadowView.updateGeometry(
-            containerBounds: bounds,
-            cardRect: rect,
-            cornerRadius: cornerRadius,
-            isDark: effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        )
-    }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        shadowView.updateGeometry(
-            containerBounds: bounds,
-            cardRect: cardRect,
-            cornerRadius: cornerRadius,
-            isDark: effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        )
-    }
-
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        guard cardRect.contains(point) else {
-            return nil
-        }
-        return super.hitTest(point)
-    }
-}
-
-/// Renders a soft, natural Lunar-style drop shadow strictly *outside* the continuous squircle
-/// card silhouette using an even-odd cutout mask, avoiding both WindowServer's 1px dark
-/// window rim (`hasShadow = true`) and any shadow bleed underneath the translucent glass.
-@MainActor
-private final class ShadowCutoutView: NSView {
-    private let shadowLayer = CALayer()
-    private let cutoutMaskLayer = CAShapeLayer()
-
-    override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
-        wantsLayer = true
-        layer?.masksToBounds = false
+        autoresizingMask = [.width, .height]
+
+        let hostLayer = CALayer()
+        hostLayer.masksToBounds = false
+        hostLayer.backgroundColor = nil
 
         shadowLayer.masksToBounds = false
-        layer?.addSublayer(shadowLayer)
+        shadowLayer.backgroundColor = nil
+        shadowLayer.fillColor = LunarVibrancyMetrics.nsShadowColor.cgColor
+        shadowLayer.shadowRadius = LunarVibrancyMetrics.shadowRadius
+        shadowLayer.shadowOffset = LunarVibrancyMetrics.shadowOffset
+        hostLayer.addSublayer(shadowLayer)
 
         cutoutMaskLayer.fillRule = .evenOdd
-        layer?.mask = cutoutMaskLayer
+        hostLayer.mask = cutoutMaskLayer
+
+        // Assign layer before enabling wantsLayer so AppKit treats this as a layer-hosting view.
+        self.layer = hostLayer
+        self.wantsLayer = true
+        updateShadowGeometry()
+        updateShadowAppearance()
     }
 
     @available(*, unavailable)
@@ -127,52 +107,173 @@ private final class ShadowCutoutView: NSView {
         nil
     }
 
-    func updateGeometry(
-        containerBounds: NSRect,
-        cardRect: NSRect,
-        cornerRadius: CGFloat,
-        isDark: Bool
-    ) {
-        guard cardRect.width > 0, cardRect.height > 0 else { return }
+    override func layout() {
+        super.layout()
+        updateShadowGeometry()
+    }
 
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateShadowAppearance()
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        layer?.contentsScale = scale
+        shadowLayer.contentsScale = scale
+        cutoutMaskLayer.contentsScale = scale
+        CATransaction.commit()
+    }
 
-        shadowLayer.frame = containerBounds
+    func updateShadowGeometry() {
+        let cardRect = LunarVibrancyMetrics.cardRect(in: bounds.size)
+        guard cardRect.width > 1, cardRect.height > 1 else { return }
+
         let cardPath = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
             .path(in: cardRect)
             .cgPath
+        // Inset the caster's fill strictly inside cardRect so anti-aliased fill edges never bleed
+        // past the .evenOdd cutout while shadowPath casts from the exact continuous squircle contour.
+        let insetRect = cardRect.insetBy(dx: 0.5, dy: 0.5)
+        let insetPath = RoundedRectangle(cornerRadius: max(0, cornerRadius - 0.5), style: .continuous)
+            .path(in: insetRect)
+            .cgPath
+        let cutoutPath = CGMutablePath()
+        cutoutPath.addRect(bounds)
+        cutoutPath.addPath(cardPath)
 
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer?.frame = bounds
+        shadowLayer.frame = bounds
+        shadowLayer.path = insetPath
         shadowLayer.shadowPath = cardPath
-        shadowLayer.shadowColor = NSColor(
-            srgbRed: 0.112,
-            green: 0.110,
-            blue: 0.120,
-            alpha: 1.0
-        ).cgColor
-        shadowLayer.shadowOpacity = isDark ? 0.50 : 0.20
-        shadowLayer.shadowRadius = 8
-        shadowLayer.shadowOffset = CGSize(width: 0, height: -6)
-
-        let cutout = CGMutablePath()
-        cutout.addRect(containerBounds)
-        cutout.addPath(cardPath)
-        cutoutMaskLayer.frame = containerBounds
-        cutoutMaskLayer.path = cutout
-
+        cutoutMaskLayer.frame = bounds
+        cutoutMaskLayer.path = cutoutPath
         CATransaction.commit()
+    }
+
+    func updateShadowAppearance() {
+        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        shadowLayer.shadowColor = LunarVibrancyMetrics.nsShadowColor.cgColor
+        shadowLayer.shadowOpacity = isDark ? 0.48 : 0.22
+        CATransaction.commit()
+    }
+}
+
+/// Hosts an `.evenOdd` outer shadow backing view behind a 9-slice continuous-squircle
+/// `NSVisualEffectView` and scopes hit-testing strictly to `cardRect`.
+@MainActor
+final class LunarFloatingVibrancyContainerView: NSView {
+    let cornerRadius: CGFloat
+    let shadowView: LunarCutoutShadowView
+    let effectView: NSVisualEffectView
+    let hostingView: NSView
+
+    var cardRect: NSRect {
+        LunarVibrancyMetrics.cardRect(in: bounds.size)
+    }
+
+    init<Content: View>(
+        cardSize: NSSize,
+        material: NSVisualEffectView.Material = .underWindowBackground,
+        cornerRadius: CGFloat = LunarVibrancyMetrics.cornerRadius,
+        rootView: Content
+    ) {
+        self.cornerRadius = cornerRadius
+        let totalSize = LunarVibrancyMetrics.paddedPanelSize(for: cardSize)
+        let initialBounds = NSRect(origin: .zero, size: totalSize)
+        let initialCardRect = LunarVibrancyMetrics.cardRect(in: totalSize)
+
+        self.shadowView = LunarCutoutShadowView(frame: initialBounds, cornerRadius: cornerRadius)
+
+        let effect = NSVisualEffectView(frame: initialCardRect)
+        effect.material = material
+        effect.blendingMode = .behindWindow
+        effect.state = .active
+        effect.maskImage = Self.stretchableContinuousMask(radius: cornerRadius)
+        self.effectView = effect
+
+        // Avoid HiDPI NSHostingView constraint-loop crashes inside floating NSPanel:
+        // host inside NSVisualEffectView with sizingOptions = [], safeAreaRegions = [],
+        // and autoresizingMask instead of Auto Layout constraints.
+        let hosting = NSHostingView(rootView: rootView)
+        hosting.sizingOptions = []
+        hosting.safeAreaRegions = []
+        hosting.translatesAutoresizingMaskIntoConstraints = true
+        hosting.frame = effect.bounds
+        hosting.autoresizingMask = [.width, .height]
+        effect.addSubview(hosting)
+        self.hostingView = hosting
+
+        super.init(frame: initialBounds)
+        autoresizingMask = [.width, .height]
+        addSubview(shadowView)
+        addSubview(effectView)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func layout() {
+        super.layout()
+        shadowView.frame = bounds
+        shadowView.updateShadowGeometry()
+        effectView.frame = cardRect
+        hostingView.frame = effectView.bounds
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let localPoint = convert(point, from: superview)
+        guard cardRect.contains(localPoint) else { return nil }
+        return super.hitTest(point)
+    }
+
+    /// 9-slice continuous squircle mask whose cap insets cover the full superellipse corner curve
+    /// (~1.55x radius) so corners stay identical to SwiftUI's continuous rounded rectangle.
+    static func stretchableContinuousMask(radius: CGFloat) -> NSImage {
+        let cap = ceil(radius * 1.55)
+        let side = cap * 2 + 4
+        let size = NSSize(width: side, height: side)
+        let renderer = ImageRenderer(
+            content: RoundedRectangle(cornerRadius: radius, style: .continuous)
+                .fill(Color.black)
+                .frame(width: side, height: side)
+        )
+        renderer.scale = max(2.0, NSScreen.main?.backingScaleFactor ?? 2.0)
+
+        let image: NSImage
+        if let cgImage = renderer.cgImage {
+            image = NSImage(cgImage: cgImage, size: size)
+        } else {
+            image = NSImage(size: size, flipped: false) { _ in
+                guard let context = NSGraphicsContext.current?.cgContext else { return false }
+                let layer = CALayer()
+                layer.frame = CGRect(origin: .zero, size: size)
+                layer.backgroundColor = NSColor.black.cgColor
+                layer.cornerRadius = radius
+                layer.cornerCurve = .continuous
+                layer.render(in: context)
+                return true
+            }
+        }
+        image.capInsets = NSEdgeInsets(top: cap, left: cap, bottom: cap, right: cap)
+        image.resizingMode = .stretch
+        return image
     }
 }
 
 @MainActor
 final class VibrancyPanelController: NSObject, NSWindowDelegate {
-    static let panelWidth: CGFloat = 324
-    static let cornerRadius: CGFloat = 18
-    private static let minPanelHeight: CGFloat = 200
-    private static let maxPanelHeight: CGFloat = 620
-    private static let shadowHorizontalPadding: CGFloat = 20
-    private static let shadowTopPadding: CGFloat = 10
-    private static let shadowBottomPadding: CGFloat = 26
+    static let panelWidth: CGFloat = LunarVibrancyMetrics.panelWidth
+    static let cornerRadius: CGFloat = LunarVibrancyMetrics.cornerRadius
     private static let horizontalScreenMargin: CGFloat = 8
     private static let verticalGapBelowMenuBar: CGFloat = 6
     private static let resignReopenDebounceSeconds: TimeInterval = 0.18
@@ -181,15 +282,13 @@ final class VibrancyPanelController: NSObject, NSWindowDelegate {
     private let onOpenMainWindow: (MainWindowTab) -> Void
     private let onQuit: () -> Void
 
-    private var panel: FloatingVibrancyPanel?
-    private var containerView: PanelBackdropContainerView?
-    private var effectView: NSVisualEffectView?
-    private var hostingView: NSHostingView<MenuBarPanelView>?
+    private(set) var panel: FloatingVibrancyPanel?
+    private(set) var containerView: LunarFloatingVibrancyContainerView?
     private var globalMouseMonitor: Any?
     private var localMouseMonitor: Any?
     private weak var anchorButton: NSStatusBarButton?
 
-    private var currentHeight: CGFloat = 380
+    private var currentHeight: CGFloat = 340
     private var lastResignDismissAt: TimeInterval = 0
     private var suppressResignDismiss: Bool = false
 
@@ -210,12 +309,7 @@ final class VibrancyPanelController: NSObject, NSWindowDelegate {
 
     var panelFrame: NSRect? {
         guard let windowFrame = panel?.frame else { return nil }
-        return NSRect(
-            x: windowFrame.minX + Self.shadowHorizontalPadding,
-            y: windowFrame.minY + Self.shadowBottomPadding,
-            width: Self.panelWidth,
-            height: currentHeight
-        )
+        return LunarVibrancyMetrics.screenCardRect(for: windowFrame)
     }
 
     func toggle(relativeTo button: NSStatusBarButton) {
@@ -243,12 +337,14 @@ final class VibrancyPanelController: NSObject, NSWindowDelegate {
         viewModel.setPanelVisible(true)
 
         if activateKey {
-            panel.makeKeyAndOrderFront(nil)
+            panel.orderFrontRegardless()
+            panel.makeKey()
             installOutsideClickMonitors()
         } else {
             panel.orderFrontRegardless()
         }
-        containerView?.updateCardRect(cardRectInContainer(height: currentHeight))
+        containerView?.shadowView.updateShadowGeometry()
+        containerView?.shadowView.updateShadowAppearance()
     }
 
     func dismiss(recordResignTimestamp: Bool = false) {
@@ -266,65 +362,44 @@ final class VibrancyPanelController: NSObject, NSWindowDelegate {
     // MARK: - Panel Construction
 
     private func windowSize(forCardHeight cardHeight: CGFloat) -> NSSize {
-        NSSize(
-            width: Self.panelWidth + Self.shadowHorizontalPadding * 2,
-            height: cardHeight + Self.shadowTopPadding + Self.shadowBottomPadding
+        LunarVibrancyMetrics.paddedPanelSize(
+            for: NSSize(width: Self.panelWidth, height: cardHeight)
         )
     }
 
-    private func cardRectInContainer(height: CGFloat) -> NSRect {
-        NSRect(
-            x: Self.shadowHorizontalPadding,
-            y: Self.shadowBottomPadding,
-            width: Self.panelWidth,
-            height: height
-        )
-    }
-
-    private func ensurePanel() -> FloatingVibrancyPanel {
+    @discardableResult
+    func ensurePanel() -> FloatingVibrancyPanel {
         if let existing = panel {
             return existing
         }
 
-        let initialWindowSize = windowSize(forCardHeight: currentHeight)
+        let initialCardSize = NSSize(width: Self.panelWidth, height: currentHeight)
+        let initialWindowSize = LunarVibrancyMetrics.paddedPanelSize(for: initialCardSize)
         let initialRect = NSRect(origin: .zero, size: initialWindowSize)
+
         let panel = FloatingVibrancyPanel(
             contentRect: initialRect,
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
         )
+        panel.isFloatingPanel = true
         panel.isOpaque = false
         panel.backgroundColor = .clear
         // Disable WindowServer shadow so macOS 26+ does not draw a hard 1px outer window rim;
-        // PanelBackdropContainerView renders Lunar's soft outer shadow instead.
+        // LunarCutoutShadowView renders Lunar's soft outer shadow instead.
         panel.hasShadow = false
         panel.level = .statusBar
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
         panel.hidesOnDeactivate = false
         panel.isReleasedWhenClosed = false
         panel.isMovable = false
-        panel.contentMinSize = windowSize(forCardHeight: Self.minPanelHeight)
-        panel.contentMaxSize = windowSize(forCardHeight: Self.maxPanelHeight)
+        panel.contentMinSize = windowSize(forCardHeight: LunarVibrancyMetrics.minPanelHeight)
+        panel.contentMaxSize = windowSize(forCardHeight: LunarVibrancyMetrics.maxPanelHeight)
         panel.delegate = self
         panel.onEscapeKey = { [weak self] in
             self?.dismiss(recordResignTimestamp: false)
         }
-
-        let container = PanelBackdropContainerView(
-            frame: NSRect(origin: .zero, size: initialWindowSize),
-            cornerRadius: Self.cornerRadius
-        )
-        container.autoresizingMask = [.width, .height]
-
-        let cardRect = cardRectInContainer(height: currentHeight)
-        let visualEffect = NSVisualEffectView(frame: cardRect)
-        visualEffect.material = .menu
-        visualEffect.blendingMode = .behindWindow
-        visualEffect.state = .active
-        visualEffect.maskImage = VibrancyMaskFactory.makeContinuousSquircleMask(
-            cornerRadius: Self.cornerRadius
-        )
 
         let rootView = MenuBarPanelView(
             viewModel: viewModel,
@@ -341,31 +416,25 @@ final class VibrancyPanelController: NSObject, NSWindowDelegate {
             }
         )
 
-        // Avoid HiDPI NSHostingView constraint-loop crashes inside floating NSPanel:
-        // host inside NSVisualEffectView with sizingOptions = [], safeAreaRegions = [],
-        // and autoresizingMask instead of Auto Layout constraints.
-        let hostingView = NSHostingView(rootView: rootView)
-        hostingView.sizingOptions = []
-        hostingView.safeAreaRegions = []
-        hostingView.translatesAutoresizingMaskIntoConstraints = true
-        hostingView.autoresizingMask = [.width, .height]
-        hostingView.frame = visualEffect.bounds
-
-        visualEffect.addSubview(hostingView)
-        container.addSubview(visualEffect)
-        container.updateCardRect(cardRect)
+        let container = LunarFloatingVibrancyContainerView(
+            cardSize: initialCardSize,
+            material: .underWindowBackground,
+            cornerRadius: Self.cornerRadius,
+            rootView: rootView
+        )
         panel.contentView = container
 
         self.panel = panel
         self.containerView = container
-        self.effectView = visualEffect
-        self.hostingView = hostingView
         return panel
     }
 
     private func applyMeasuredHeight(_ measuredHeight: CGFloat) {
         guard measuredHeight.isFinite, measuredHeight > 1 else { return }
-        let clamped = min(Self.maxPanelHeight, max(Self.minPanelHeight, ceil(measuredHeight)))
+        let clamped = min(
+            LunarVibrancyMetrics.maxPanelHeight,
+            max(LunarVibrancyMetrics.minPanelHeight, ceil(measuredHeight))
+        )
         guard abs(clamped - currentHeight) >= 1 else { return }
 
         currentHeight = clamped
@@ -397,37 +466,27 @@ final class VibrancyPanelController: NSObject, NSWindowDelegate {
         let screen = buttonWindow.screen ?? NSScreen.main ?? NSScreen.screens.first
         let visibleFrame = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
 
-        var cardX = buttonRectInScreen.midX - Self.panelWidth / 2
+        var cardX = round(buttonRectInScreen.midX - Self.panelWidth / 2)
         let minX = visibleFrame.minX + Self.horizontalScreenMargin
         let maxX = visibleFrame.maxX - Self.panelWidth - Self.horizontalScreenMargin
         cardX = min(max(cardX, minX), maxX)
 
         let cardTopY = min(buttonRectInScreen.minY, visibleFrame.maxY) - Self.verticalGapBelowMenuBar
-        let cardY = max(visibleFrame.minY + Self.horizontalScreenMargin, cardTopY - height)
+        let cardY = round(max(visibleFrame.minY + Self.horizontalScreenMargin, cardTopY - height))
 
+        let origin = LunarVibrancyMetrics.panelOrigin(forCardOrigin: NSPoint(x: cardX, y: cardY))
         let targetWindowSize = windowSize(forCardHeight: height)
-        let targetFrame = NSRect(
-            x: round(cardX - Self.shadowHorizontalPadding),
-            y: round(cardY - Self.shadowBottomPadding),
-            width: targetWindowSize.width,
-            height: targetWindowSize.height
-        )
-        panel.setFrame(targetFrame, display: true)
+        panel.setFrame(NSRect(origin: origin, size: targetWindowSize), display: true)
         layoutSubviews(forCardHeight: height)
     }
 
     private func layoutSubviews(forCardHeight height: CGFloat) {
         let winSize = windowSize(forCardHeight: height)
-        let cardRect = cardRectInContainer(height: height)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         if let containerView {
             containerView.frame = NSRect(origin: .zero, size: winSize)
-            containerView.updateCardRect(cardRect)
-        }
-        if let effectView, let hostingView {
-            effectView.frame = cardRect
-            hostingView.frame = effectView.bounds
+            containerView.layout()
         }
         CATransaction.commit()
     }
@@ -454,7 +513,9 @@ final class VibrancyPanelController: NSObject, NSWindowDelegate {
         ) { [weak self] event in
             guard let self, self.isVisible else { return event }
             if event.window === self.panel {
-                let cardRect = self.cardRectInContainer(height: self.currentHeight)
+                let cardRect = LunarVibrancyMetrics.cardRect(
+                    in: self.panel?.frame.size ?? .zero
+                )
                 if cardRect.contains(event.locationInWindow) {
                     return event
                 }

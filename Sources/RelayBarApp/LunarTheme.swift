@@ -325,71 +325,57 @@ struct LunarPalette: Sendable {
         Color.black.opacity(isDark ? 0.22 : 0.08)
     }
 
-    // Floating vibrancy panel semantic tokens (aligned with Lunar QuickActionsMenuView)
-    var panelTintFill: Color {
-        isDark ? LunarColors.panelBlackMauve.opacity(0.18) : Color.white.opacity(0.10)
-    }
-
-    var panelHeaderTint: Color {
-        isDark ? LunarColors.warmWhite.opacity(0.035) : LunarColors.warmBlack.opacity(0.035)
-    }
-
+    // Floating vibrancy panel semantic tokens (minimal veil-free glass matching Lunar / Yuin)
     var panelInnerHighlight: Color {
-        isDark ? LunarColors.warmWhite.opacity(0.08) : Color.clear
-    }
-
-    var panelToggleOn: Color {
-        isDark
-            ? LunarColors.mintGreen.opacity(0.88)
-            : Color(red: 0.27, green: 0.75, blue: 0.48).opacity(0.90)
+        isDark ? Color.white.opacity(0.08) : Color.clear
     }
 
     var panelTextPrimary: Color {
-        isDark ? LunarColors.warmWhite.opacity(0.96) : LunarColors.warmBlack.opacity(0.92)
+        textPrimary
     }
 
     var panelTextSecondary: Color {
-        isDark ? LunarColors.warmWhite.opacity(0.66) : LunarColors.warmBlack.opacity(0.60)
+        textSecondary
     }
 
     var panelTextTertiary: Color {
-        isDark ? LunarColors.warmWhite.opacity(0.46) : LunarColors.warmBlack.opacity(0.42)
+        textTertiary
     }
 
     var panelAccent: Color {
-        isDark ? LunarColors.peach : LunarColors.warmGoldDark
+        isDark ? LunarColors.lunarYellow : LunarColors.warmGoldDark
     }
 
     var vibrancyHairline: Color {
-        isDark ? LunarColors.warmWhite.opacity(0.06) : LunarColors.warmBlack.opacity(0.05)
+        isDark ? Color.white.opacity(0.09) : Color.black.opacity(0.08)
     }
 
     var vibrancyTrack: Color {
-        isDark ? LunarColors.warmWhite.opacity(0.13) : LunarColors.warmBlack.opacity(0.10)
+        isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.10)
     }
 
     var vibrancyProgressFill: Color {
-        LunarColors.peach
+        panelAccent
     }
 
     var vibrancyHoverFill: Color {
-        isDark ? LunarColors.peach.opacity(0.15) : LunarColors.warmBlack.opacity(0.09)
+        isDark ? Color.white.opacity(0.09) : Color.black.opacity(0.06)
     }
 
-    var vibrancySubtleFill: Color {
-        isDark ? LunarColors.warmWhite.opacity(0.055) : LunarColors.warmBlack.opacity(0.05)
+    var vibrancyPressFill: Color {
+        isDark ? Color.white.opacity(0.15) : Color.black.opacity(0.11)
     }
 
-    var vibrancyPillFill: Color {
-        isDark ? LunarColors.warmWhite.opacity(0.08) : LunarColors.warmBlack.opacity(0.065)
+    var vibrancySelectedFill: Color {
+        isDark ? Color.white.opacity(0.11) : Color.black.opacity(0.07)
     }
 
     var vibrancyActiveCardFill: Color {
-        isDark ? LunarColors.peach.opacity(0.10) : LunarColors.peach.opacity(0.22)
+        isDark ? LunarColors.lunarYellow.opacity(0.10) : LunarColors.warmGoldDark.opacity(0.09)
     }
 
     var vibrancyDestructiveHoverFill: Color {
-        danger.opacity(isDark ? 0.18 : 0.12)
+        danger.opacity(isDark ? 0.16 : 0.10)
     }
 
     var vibrancyActiveGoldFill: Color {
@@ -419,31 +405,26 @@ struct LunarPalette: Sendable {
             return danger
         }
         if remainingPercent < 20.0 {
-            return warning
+            return coral
         }
-        return vibrancyProgressFill
+        return panelAccent
     }
 
     func quotaFillColors(remainingPercent: Double?, limitReached: Bool = false) -> [Color] {
         if limitReached || (remainingPercent ?? 100) <= 0.5 {
-            return [danger.opacity(0.88), LunarColors.coralRed.opacity(0.88)]
+            return [danger]
         }
         if let remainingPercent, remainingPercent < 20.0 {
-            return [LunarColors.peach, LunarColors.coralRed.opacity(0.85)]
+            return [coral]
         }
-        return isDark
-            ? [LunarColors.peach, LunarColors.lunarYellow]
-            : [LunarColors.peach, LunarColors.peach]
+        return [panelAccent]
     }
 
     func quotaTrackColor(remainingPercent: Double?, limitReached: Bool = false) -> Color {
         if limitReached || (remainingPercent ?? 100) <= 0.5 {
-            return danger.opacity(isDark ? 0.18 : 0.16)
+            return danger.opacity(isDark ? 0.22 : 0.14)
         }
-        if let remainingPercent, remainingPercent < 20.0 {
-            return LunarColors.coralRed.opacity(isDark ? 0.16 : 0.18)
-        }
-        return LunarColors.peach.opacity(isDark ? 0.15 : 0.38)
+        return vibrancyTrack
     }
 
     func quotaValueTextColor(remainingPercent: Double?, limitReached: Bool = false) -> Color {
@@ -457,7 +438,7 @@ struct LunarPalette: Sendable {
             return danger
         }
         if remainingPercent < 20.0 {
-            return warning
+            return coral
         }
         return panelTextPrimary
     }
@@ -736,12 +717,12 @@ struct LunarSlimProgressBar: View {
                                 endPoint: .trailing
                             )
                         )
-                        .frame(width: max(6, proxy.size.width * clamped))
+                        .frame(width: max(4, proxy.size.width * clamped))
                         .animation(.easeOut(duration: 0.2), value: clamped)
                 }
             }
         }
-        .frame(height: 6)
+        .frame(height: 4)
     }
 }
 
@@ -826,19 +807,17 @@ struct LunarVibrancyActionButtonStyle: ButtonStyle {
 
         var body: some View {
             configuration.label
-                .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                .font(.system(size: 11.5, weight: .medium, design: .rounded))
                 .foregroundStyle(foregroundColor)
-                .padding(.horizontal, 8.5)
-                .padding(.vertical, 4.5)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, minHeight: 26)
                 .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
                         .fill(backgroundColor)
                 )
-                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                 .onHover { hovering in
-                    withAnimation(.easeOut(duration: 0.14)) {
-                        isHovering = hovering
-                    }
+                    isHovering = hovering
                 }
                 .opacity(configuration.isPressed ? 0.78 : 1.0)
         }
@@ -851,10 +830,13 @@ struct LunarVibrancyActionButtonStyle: ButtonStyle {
         }
 
         private var backgroundColor: Color {
-            if isHovering || configuration.isPressed {
+            if configuration.isPressed {
+                return isDestructive ? palette.vibrancyDestructiveHoverFill : palette.vibrancyPressFill
+            }
+            if isHovering {
                 return isDestructive ? palette.vibrancyDestructiveHoverFill : palette.vibrancyHoverFill
             }
-            return palette.vibrancySubtleFill
+            return .clear
         }
     }
 }
@@ -886,10 +868,10 @@ struct LunarVibrancyIconButtonStyle: ButtonStyle {
                 .foregroundStyle(isHighlighted ? palette.accentGoldText : (isHovering ? palette.textPrimary : palette.textSecondary))
                 .frame(width: 24, height: 24)
                 .background(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(isHovering || configuration.isPressed ? palette.vibrancyHoverFill : .clear)
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(configuration.isPressed ? palette.vibrancyPressFill : (isHovering ? palette.vibrancyHoverFill : .clear))
                 )
-                .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                 .onHover { hovering in
                     isHovering = hovering
                 }

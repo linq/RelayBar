@@ -46,5 +46,12 @@ let package = Package(
                 .product(name: "NIOWebSocket", package: "swift-nio"),
             ]
         ),
+        .testTarget(
+            name: "RelayBarAppTests",
+            dependencies: [
+                "RelayBarApp",
+                "RelayCore",
+            ]
+        ),
     ]
 )

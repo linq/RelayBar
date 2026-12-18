@@ -84,6 +84,12 @@ enum SnapshotVerificationExporter {
             colorScheme: .dark
         )
 
+        try exportEmptyPanel(
+            name: "panel-light-empty.png",
+            directory: directory,
+            colorScheme: .light
+        )
+
         // Main window renders (Overview across time ranges + Request Logs with filters & inspector, Dark & Light)
         try exportMainWindow(
             name: "window-overview-dark-today.png",
@@ -279,7 +285,7 @@ enum SnapshotVerificationExporter {
                         .fill(palette.verificationHudBackdrop)
                 )
                 .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-                .shadow(color: palette.verificationPanelShadow, radius: 8, y: 6)
+                .shadow(color: palette.verificationPanelShadow, radius: 10, y: 6)
                 .padding(28)
         }
         .environment(\.colorScheme, colorScheme)
