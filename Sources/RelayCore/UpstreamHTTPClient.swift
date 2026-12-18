@@ -109,6 +109,8 @@ final class UpstreamHTTPClientPool: @unchecked Sendable {
         proxyMode: UpstreamProxyMode
     ) -> URLSessionConfiguration {
         let config = (base.copy() as? URLSessionConfiguration) ?? URLSessionConfiguration.default
+        config.urlCache = nil
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
         switch proxyMode {
         case .systemDefault:
             break

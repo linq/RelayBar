@@ -908,7 +908,7 @@ struct ProvidersRoutingPageView: View {
             defaultUpstreamPicker(
                 label: "Chat",
                 current: defaults.chatCompletions,
-                options: [.openAI, .bailian],
+                options: [.chatGPT, .openAI, .bailian],
                 palette: palette
             ) { next in
                 var updated = defaults

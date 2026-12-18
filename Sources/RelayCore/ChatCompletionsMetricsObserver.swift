@@ -86,6 +86,37 @@ final class RequestMetricsObserver: @unchecked Sendable {
         }
     }
 
+    func recordTranslatedProgress(_ update: TranslatedStreamMetricsUpdate, at now: Date) {
+        state.withLock { state in
+            if let mappedModel = update.mappedModel, !mappedModel.isEmpty {
+                state.mappedModel = mappedModel
+            }
+            if let usage = update.usage {
+                if let input = usage.inputTokens {
+                    state.usage.inputTokens = input
+                }
+                if let output = usage.outputTokens {
+                    state.usage.outputTokens = output
+                }
+                if let cached = usage.cachedTokens {
+                    state.usage.cachedTokens = cached
+                }
+                if let cacheCreation = usage.cacheCreationTokens {
+                    state.usage.cacheCreationTokens = cacheCreation
+                }
+                if let cacheRead = usage.cacheReadTokens {
+                    state.usage.cacheReadTokens = cacheRead
+                }
+            }
+            if state.firstTokenAt == nil, update.hasEffectiveTokenDelta {
+                state.firstTokenAt = now
+            }
+            if let streamErr = update.streamErrorMessage, !streamErr.isEmpty {
+                state.streamErrorMessage = streamErr
+            }
+        }
+    }
+
     func consumeResponsesWebSocketEvent(_ json: [String: Any], at now: Date) -> ResponsesWebSocketEventOutcome {
         let streamErr = Self.extractMidStreamErrorMessage(from: json)
         let responseDict = json["response"] as? [String: Any]

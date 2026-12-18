@@ -173,8 +173,21 @@ struct RelayMultiUpstreamRoutingIntegrationTests {
             """
             try await writer.send(status: .ok, headers: [("Content-Type", "application/json")], body: Data(reply.utf8))
         }
-        let chatGPTStub = StubHTTPServer { _, writer in
-            try await writer.send(status: .ok, headers: [("Content-Type", "application/json")], body: Data("{}".utf8))
+        let chatGPTStub = StubHTTPServer { recorded, writer in
+            let body = try? JSONSerialization.jsonObject(with: recorded.body) as? [String: Any]
+            let model = body?["model"] as? String ?? "gpt-5-codex"
+            let sse = """
+            event: response.created
+            data: {"type":"response.created","response":{"id":"resp_routing_1","model":"\(model)","created_at":1760000000,"status":"in_progress"}}
+
+            event: response.output_text.delta
+            data: {"type":"response.output_text.delta","delta":"from-chatgpt"}
+
+            event: response.completed
+            data: {"type":"response.completed","response":{"id":"resp_routing_1","model":"\(model)","created_at":1760000000,"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"from-chatgpt"}]}],"usage":{"input_tokens":12,"output_tokens":4,"total_tokens":16}}}
+
+            """
+            try await writer.send(status: .ok, headers: [("Content-Type", "text/event-stream")], body: Data(sse.utf8))
         }
 
         try await openAIStub.start()
@@ -350,8 +363,37 @@ struct RelayMultiUpstreamRoutingIntegrationTests {
             let oaReq2 = try #require(openAIStub.recordedRequests.last)
             #expect(oaReq2.headerValue("Authorization") == "Bearer sk-oa-2-secret")
 
-            // 5. Protocol mismatch via explicit /chatgpt/v1/chat/completions -> 400 protocol_mismatch.
-            var mismatchExplicit = URLRequest(url: URL(string: "\(address.baseURL.absoluteString)/chatgpt/v1/chat/completions")!)
+            // 5. Explicit /chatgpt/v1/chat/completions translates to ChatGPT Responses (/responses) and returns Chat Completions JSON.
+            var translatedExplicit = URLRequest(url: URL(string: "\(address.baseURL.absoluteString)/chatgpt/v1/chat/completions")!)
+            translatedExplicit.httpMethod = "POST"
+            translatedExplicit.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            translatedExplicit.setValue("Bearer routing-local-token", forHTTPHeaderField: "Authorization")
+            translatedExplicit.httpBody = Data("""
+            {"model":"gpt-5-codex","messages":[{"role":"user","content":"hello"}]}
+            """.utf8)
+            let (translatedData1, translatedResp1) = try await client.data(for: translatedExplicit)
+            #expect((translatedResp1 as? HTTPURLResponse)?.statusCode == 200)
+            let translatedJSON1 = try #require(JSONSerialization.jsonObject(with: translatedData1) as? [String: Any])
+            #expect(translatedJSON1["object"] as? String == "chat.completion")
+            #expect(chatGPTStub.recordedRequests.count == 1)
+            #expect(chatGPTStub.recordedRequests[0].uri == "/responses")
+
+            // 6. Root /v1/chat/completions matching "*-codex" -> chatGPT rule also translates to Responses.
+            var translatedRule = URLRequest(url: address.baseURL.appendingPathComponent("v1/chat/completions"))
+            translatedRule.httpMethod = "POST"
+            translatedRule.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            translatedRule.setValue("Bearer routing-local-token", forHTTPHeaderField: "Authorization")
+            translatedRule.httpBody = Data("""
+            {"model":"gpt-5-codex","messages":[{"role":"user","content":"hello"}]}
+            """.utf8)
+            let (translatedData2, translatedResp2) = try await client.data(for: translatedRule)
+            #expect((translatedResp2 as? HTTPURLResponse)?.statusCode == 200)
+            let translatedJSON2 = try #require(JSONSerialization.jsonObject(with: translatedData2) as? [String: Any])
+            #expect(translatedJSON2["object"] as? String == "chat.completion")
+            #expect(chatGPTStub.recordedRequests.count == 2)
+
+            // 6b. Anthropic Messages routed to ChatGPT still returns 400 protocol_mismatch without hitting upstream.
+            var mismatchExplicit = URLRequest(url: URL(string: "\(address.baseURL.absoluteString)/chatgpt/v1/messages")!)
             mismatchExplicit.httpMethod = "POST"
             mismatchExplicit.setValue("application/json", forHTTPHeaderField: "Content-Type")
             mismatchExplicit.setValue("Bearer routing-local-token", forHTTPHeaderField: "Authorization")
@@ -364,8 +406,7 @@ struct RelayMultiUpstreamRoutingIntegrationTests {
             let mismatchErr1 = try #require(mismatchJSON1["error"] as? [String: Any])
             #expect(mismatchErr1["type"] as? String == "protocol_mismatch")
 
-            // 6. Protocol mismatch via root /v1/chat/completions matching "*-codex" -> chatGPT rule -> 400 protocol_mismatch.
-            var mismatchRule = URLRequest(url: address.baseURL.appendingPathComponent("v1/chat/completions"))
+            var mismatchRule = URLRequest(url: address.baseURL.appendingPathComponent("v1/messages"))
             mismatchRule.httpMethod = "POST"
             mismatchRule.setValue("application/json", forHTTPHeaderField: "Content-Type")
             mismatchRule.setValue("Bearer routing-local-token", forHTTPHeaderField: "Authorization")
@@ -377,7 +418,7 @@ struct RelayMultiUpstreamRoutingIntegrationTests {
             let mismatchJSON2 = try #require(JSONSerialization.jsonObject(with: mismatchData2) as? [String: Any])
             let mismatchErr2 = try #require(mismatchJSON2["error"] as? [String: Any])
             #expect(mismatchErr2["type"] as? String == "protocol_mismatch")
-            #expect(chatGPTStub.recordedRequests.isEmpty)
+            #expect(chatGPTStub.recordedRequests.count == 2)
 
             // 7. GET /v1/models requires local auth and returns aggregated enabled+credentialed models and concrete aliases (excluding disabled accounts and bare prefix patterns like "qwen").
             let modelsURL = address.baseURL.appendingPathComponent("v1/models")

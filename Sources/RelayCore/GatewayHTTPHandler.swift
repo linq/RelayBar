@@ -38,10 +38,16 @@ final class GatewayHTTPHandler: ChannelInboundHandler, RemovableChannelHandler, 
     }
 
     private struct AttemptState {
-        var headCommitted = false
+        var upstreamAccepted = false
         var bufferedErrorResponse: HTTPURLResponse?
         var bufferedErrorHeaders: [(String, String)] = []
         var bufferedErrorBody = Data()
+    }
+
+    private struct TranslationRuntimeConfig: Sendable {
+        let clientRequestedStreaming: Bool
+        let includeUsageInStream: Bool
+        let fallbackModel: String
     }
 
     private struct AttemptContext: @unchecked Sendable {
@@ -51,6 +57,7 @@ final class GatewayHTTPHandler: ChannelInboundHandler, RemovableChannelHandler, 
         let route: ResolvedUpstreamRoute
         let isStreaming: Bool
         let requestedModel: String?
+        let translation: TranslationRuntimeConfig?
         let observer: RequestMetricsObserver?
         let channel: any Channel
         let keepAlive: Bool
@@ -410,15 +417,70 @@ final class GatewayHTTPHandler: ChannelInboundHandler, RemovableChannelHandler, 
             return
         }
 
-        let preparedBody = RequestBodyInspector.prepareForwardedBody(
-            body: body,
-            protocolKind: route.protocolKind,
-            isCountTokens: route.isCountTokens,
-            upstreamType: route.upstreamType,
-            requestedModel: inspected.model,
-            rewrittenModel: route.rewrittenModel,
-            parameterOverrideRules: router.config.parameterOverrideRules
-        )
+        let forwardedBody: Data
+        let parameterOverrideSummary: String?
+        let clientIsStreaming: Bool
+        let translationConfig: TranslationRuntimeConfig?
+
+        if route.requiresChatToResponsesTranslation {
+            do {
+                let translated = try ChatCompletionsToResponsesRequestTranslator.translate(
+                    body: body,
+                    requestedModel: inspected.model,
+                    rewrittenModel: route.rewrittenModel,
+                    parameterOverrideRules: router.config.parameterOverrideRules
+                )
+                forwardedBody = translated.responsesBody
+                parameterOverrideSummary = translated.parameterOverrideSummary
+                clientIsStreaming = translated.clientRequestedStreaming
+                translationConfig = TranslationRuntimeConfig(
+                    clientRequestedStreaming: translated.clientRequestedStreaming,
+                    includeUsageInStream: translated.includeUsageInStream,
+                    fallbackModel: translated.effectiveModel
+                )
+            } catch {
+                let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                if !route.isCountTokens {
+                    recordGatewayError(
+                        GatewayErrorMetric(
+                            requestID: requestID,
+                            startedAt: startedAt,
+                            protocolKind: route.protocolKind,
+                            isStreaming: inspected.isStreaming,
+                            route: route.routeLabel,
+                            upstreamType: route.upstreamType,
+                            accountID: "invalid_request",
+                            requestedModel: inspected.model,
+                            mappedModel: route.rewrittenModel ?? inspected.model,
+                            statusCode: 400,
+                            message: message
+                        )
+                    )
+                }
+                Self.writeJSONError(
+                    channel: channel,
+                    status: .badRequest,
+                    type: "invalid_request_error",
+                    message: message,
+                    keepAlive: head.isKeepAlive
+                )
+                return
+            }
+        } else {
+            let preparedBody = RequestBodyInspector.prepareForwardedBody(
+                body: body,
+                protocolKind: route.protocolKind,
+                isCountTokens: route.isCountTokens,
+                upstreamType: route.upstreamType,
+                requestedModel: inspected.model,
+                rewrittenModel: route.rewrittenModel,
+                parameterOverrideRules: router.config.parameterOverrideRules
+            )
+            forwardedBody = preparedBody.data
+            parameterOverrideSummary = preparedBody.parameterOverrideSummary
+            clientIsStreaming = inspected.isStreaming
+            translationConfig = nil
+        }
 
         let observer: RequestMetricsObserver?
         if route.isCountTokens {
@@ -429,12 +491,12 @@ final class GatewayHTTPHandler: ChannelInboundHandler, RemovableChannelHandler, 
                 startedAt: startedAt,
                 protocolKind: route.protocolKind,
                 transport: .http,
-                isStreaming: inspected.isStreaming,
+                isStreaming: clientIsStreaming,
                 route: route.routeLabel,
                 upstreamType: route.upstreamType,
                 accountID: firstCandidate.accountID,
                 requestedModel: inspected.model,
-                parameterOverrideSummary: preparedBody.parameterOverrideSummary
+                parameterOverrideSummary: parameterOverrideSummary
             )
             observer = RequestMetricsObserver(
                 metadata: inFlight,
@@ -450,10 +512,11 @@ final class GatewayHTTPHandler: ChannelInboundHandler, RemovableChannelHandler, 
         let context = AttemptContext(
             requestID: requestID,
             requestHead: head,
-            forwardedBody: preparedBody.data,
+            forwardedBody: forwardedBody,
             route: route,
-            isStreaming: inspected.isStreaming,
+            isStreaming: clientIsStreaming,
             requestedModel: inspected.model,
+            translation: translationConfig,
             observer: observer,
             channel: channel,
             keepAlive: head.isKeepAlive
@@ -601,6 +664,14 @@ final class GatewayHTTPHandler: ChannelInboundHandler, RemovableChannelHandler, 
         )
 
         let attemptState = OSAllocatedUnfairLock<AttemptState>(initialState: AttemptState())
+        let responseTranslator: ResponsesToChatCompletionsTranslator? = context.translation.map { cfg in
+            ResponsesToChatCompletionsTranslator(
+                clientRequestedStreaming: cfg.clientRequestedStreaming,
+                includeUsageInStream: cfg.includeUsageInStream,
+                fallbackModel: cfg.fallbackModel,
+                now: clock.now
+            )
+        }
         let upstreamClient = upstreamClientPool.client(for: target.proxyMode)
 
         let task = upstreamClient.stream(
@@ -618,8 +689,55 @@ final class GatewayHTTPHandler: ChannelInboundHandler, RemovableChannelHandler, 
                     )
                 }
                 if httpResponse.statusCode < 400 {
-                    attemptState.withLock { $0.headCommitted = true }
+                    attemptState.withLock { $0.upstreamAccepted = true }
                     healthRegistry.recordSuccess(upstreamType: target.upstreamType, accountID: target.accountID)
+
+                    if let responseTranslator {
+                        responseTranslator.configureUpstreamContentType(
+                            httpResponse.value(forHTTPHeaderField: "Content-Type")
+                        )
+                        if context.isStreaming {
+                            context.observer?.recordHead(
+                                statusCode: httpResponse.statusCode,
+                                contentType: "text/event-stream"
+                            )
+                            var responseHeaders = HTTPHeaders()
+                            for (key, value) in rawHeaders {
+                                let lower = key.lowercased()
+                                if Self.hopByHopHeaders.contains(lower)
+                                    || lower == "content-encoding"
+                                    || lower == "content-length"
+                                    || lower == "content-type"
+                                    || lower == "cache-control"
+                                {
+                                    continue
+                                }
+                                responseHeaders.add(name: key, value: value)
+                            }
+                            responseHeaders.replaceOrAdd(
+                                name: "Content-Type",
+                                value: "text/event-stream; charset=utf-8"
+                            )
+                            responseHeaders.replaceOrAdd(name: "Cache-Control", value: "no-cache")
+                            responseHeaders.replaceOrAdd(
+                                name: "Connection",
+                                value: context.keepAlive ? "keep-alive" : "close"
+                            )
+
+                            let responseHead = HTTPResponseHead(
+                                version: .http1_1,
+                                status: HTTPResponseStatus(statusCode: httpResponse.statusCode),
+                                headers: responseHeaders
+                            )
+                            context.channel.eventLoop.execute {
+                                context.channel.writeAndFlush(HTTPServerResponsePart.head(responseHead), promise: nil)
+                            }
+                        }
+                        // For non-streaming translated responses, defer writing the HTTP head until
+                        // upstream SSE finishes so response.failed can still return a non-200 error.
+                        return
+                    }
+
                     context.observer?.recordHead(
                         statusCode: httpResponse.statusCode,
                         contentType: httpResponse.value(forHTTPHeaderField: "Content-Type")
@@ -664,8 +782,8 @@ final class GatewayHTTPHandler: ChannelInboundHandler, RemovableChannelHandler, 
                 }
             },
             onChunk: { [self] chunk in
-                let isCommitted = attemptState.withLock { state -> Bool in
-                    if state.headCommitted {
+                let isAccepted = attemptState.withLock { state -> Bool in
+                    if state.upstreamAccepted {
                         return true
                     }
                     let remaining = Self.maxBufferedErrorBodyBytes - state.bufferedErrorBody.count
@@ -675,8 +793,23 @@ final class GatewayHTTPHandler: ChannelInboundHandler, RemovableChannelHandler, 
                     return false
                 }
 
-                if isCommitted {
-                    context.observer?.consumeChunk(chunk, at: clock.now)
+                if isAccepted {
+                    let now = clock.now
+                    if let responseTranslator {
+                        let step = responseTranslator.consumeChunk(chunk, at: now)
+                        context.observer?.recordTranslatedProgress(step.metricsUpdate, at: now)
+                        if context.isStreaming && !step.emittedBytes.isEmpty {
+                            let bytes = step.emittedBytes
+                            context.channel.eventLoop.execute {
+                                var buffer = context.channel.allocator.buffer(capacity: bytes.count)
+                                buffer.writeBytes(bytes)
+                                context.channel.writeAndFlush(HTTPServerResponsePart.body(.byteBuffer(buffer)), promise: nil)
+                            }
+                        }
+                        return
+                    }
+
+                    context.observer?.consumeChunk(chunk, at: now)
                     context.channel.eventLoop.execute {
                         var buffer = context.channel.allocator.buffer(capacity: chunk.count)
                         buffer.writeBytes(chunk)
@@ -688,9 +821,116 @@ final class GatewayHTTPHandler: ChannelInboundHandler, RemovableChannelHandler, 
                 let snapshot = attemptState.withLock { $0 }
                 let completedAt = clock.now
 
-                // 1. Once any response head/bytes were committed to the client, NEVER fail over.
-                if snapshot.headCommitted {
+                // 1. Once upstream returned 2xx/3xx, NEVER fail over.
+                if snapshot.upstreamAccepted {
                     activeRequests.withLock { _ = $0.removeValue(forKey: context.requestID) }
+
+                    if let responseTranslator {
+                        let finishResult = responseTranslator.finish(transportError: error, at: completedAt)
+                        context.observer?.recordTranslatedProgress(finishResult.metricsUpdate, at: completedAt)
+
+                        if context.isStreaming {
+                            let errorStatus: HTTPResponseStatus? = {
+                                guard let error else { return nil }
+                                if let urlError = error as? URLError, urlError.code == .timedOut {
+                                    return .gatewayTimeout
+                                }
+                                return .badGateway
+                            }()
+
+                            if let record = context.observer?.finalizeIfNeeded(
+                                completedAt: completedAt,
+                                fallbackStatusCode: errorStatus.map { Int($0.code) },
+                                transportError: error,
+                                explicitErrorMessage: finishResult.errorMessage,
+                                knownSecrets: configuredSecrets()
+                            ) {
+                                observabilityHub.completeRequest(record)
+                            }
+
+                            let trailingBytes = finishResult.trailingBytes
+                            context.channel.eventLoop.execute {
+                                if error != nil {
+                                    if let provider = context.channel as? any SocketOptionProvider {
+                                        _ = provider.setSoLinger(linger(l_onoff: 1, l_linger: 0)).always { _ in
+                                            context.channel.close(promise: nil)
+                                        }
+                                    } else {
+                                        context.channel.close(promise: nil)
+                                    }
+                                } else {
+                                    if !trailingBytes.isEmpty {
+                                        var buffer = context.channel.allocator.buffer(capacity: trailingBytes.count)
+                                        buffer.writeBytes(trailingBytes)
+                                        context.channel.write(HTTPServerResponsePart.body(.byteBuffer(buffer)), promise: nil)
+                                    }
+                                    Self.finishResponse(channel: context.channel, keepAlive: context.keepAlive)
+                                }
+                            }
+                            return
+                        }
+
+                        // Non-streaming translated response: emit final JSON or non-200 error.
+                        switch finishResult.nonStreamingOutcome {
+                        case .jsonBody(let bodyData):
+                            context.observer?.recordHead(statusCode: 200, contentType: "application/json")
+                            if let record = context.observer?.finalizeIfNeeded(
+                                completedAt: completedAt,
+                                fallbackStatusCode: 200,
+                                knownSecrets: configuredSecrets()
+                            ) {
+                                observabilityHub.completeRequest(record)
+                            }
+                            Self.writeSimpleResponse(
+                                channel: context.channel,
+                                status: .ok,
+                                contentType: "application/json",
+                                body: bodyData,
+                                keepAlive: context.keepAlive
+                            )
+
+                        case .failure(let statusCode, let errorType, let message):
+                            context.observer?.recordHead(statusCode: statusCode, contentType: "application/json")
+                            if let record = context.observer?.finalizeIfNeeded(
+                                completedAt: completedAt,
+                                fallbackStatusCode: statusCode,
+                                transportError: error,
+                                explicitErrorMessage: message,
+                                knownSecrets: configuredSecrets()
+                            ) {
+                                observabilityHub.completeRequest(record)
+                            }
+                            Self.writeJSONError(
+                                channel: context.channel,
+                                status: HTTPResponseStatus(statusCode: statusCode),
+                                type: errorType,
+                                message: message,
+                                keepAlive: context.keepAlive
+                            )
+
+                        case nil:
+                            let statusCode = 502
+                            let message = finishResult.errorMessage ?? "Failed to translate upstream response"
+                            context.observer?.recordHead(statusCode: statusCode, contentType: "application/json")
+                            if let record = context.observer?.finalizeIfNeeded(
+                                completedAt: completedAt,
+                                fallbackStatusCode: statusCode,
+                                transportError: error,
+                                explicitErrorMessage: message,
+                                knownSecrets: configuredSecrets()
+                            ) {
+                                observabilityHub.completeRequest(record)
+                            }
+                            Self.writeJSONError(
+                                channel: context.channel,
+                                status: .badGateway,
+                                type: "translation_error",
+                                message: message,
+                                keepAlive: context.keepAlive
+                            )
+                        }
+                        return
+                    }
 
                     let errorStatus: HTTPResponseStatus? = {
                         guard let error else { return nil }
@@ -902,7 +1142,8 @@ final class GatewayHTTPHandler: ChannelInboundHandler, RemovableChannelHandler, 
             auth: .bearer(credential.accessToken),
             proxyMode: base.proxyMode,
             routeLabel: base.routeLabel,
-            rewrittenModel: base.rewrittenModel
+            rewrittenModel: base.rewrittenModel,
+            requiresChatToResponsesTranslation: base.requiresChatToResponsesTranslation
         )
     }
 
@@ -963,6 +1204,11 @@ final class GatewayHTTPHandler: ChannelInboundHandler, RemovableChannelHandler, 
             }
         case .anthropicAPIKey(let apiKey):
             upstreamRequest.setValue(apiKey, forHTTPHeaderField: "x-api-key")
+        }
+
+        if target.requiresChatToResponsesTranslation {
+            upstreamRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            upstreamRequest.setValue("text/event-stream", forHTTPHeaderField: "Accept")
         }
 
         return upstreamRequest

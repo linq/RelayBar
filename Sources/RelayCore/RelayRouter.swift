@@ -26,6 +26,7 @@ struct ResolvedUpstreamTarget: Sendable, Equatable {
     let proxyMode: UpstreamProxyMode
     let routeLabel: String
     let rewrittenModel: String?
+    let requiresChatToResponsesTranslation: Bool
 }
 
 struct ResolvedUpstreamRoute: Sendable, Equatable {
@@ -35,6 +36,7 @@ struct ResolvedUpstreamRoute: Sendable, Equatable {
     let forwardedURI: String
     let routeLabel: String
     let rewrittenModel: String?
+    let requiresChatToResponsesTranslation: Bool
     let candidates: [ResolvedUpstreamTarget]
 }
 
@@ -260,6 +262,13 @@ struct RelayRouter: Sendable {
             )
         }
 
+        let requiresTranslation = (upstreamType == .chatGPT && protocolKind == .openAIChatCompletions)
+        let effectiveForwardedURI: String = {
+            guard requiresTranslation else { return forwardedURI }
+            let translatedPath = strippedPath == "/v1/chat/completions" ? "/v1/responses" : strippedPath
+            return query.map { "\(translatedPath)?\($0)" } ?? translatedPath
+        }()
+
         let resolvedTargets = partition.healthy.map { candidate in
             ResolvedUpstreamTarget(
                 protocolKind: protocolKind,
@@ -268,11 +277,12 @@ struct RelayRouter: Sendable {
                 accountID: candidate.id,
                 chatGPTAccountID: candidate.chatGPTAccountID,
                 baseURL: candidate.baseURL,
-                forwardedURI: forwardedURI,
+                forwardedURI: effectiveForwardedURI,
                 auth: candidate.auth,
                 proxyMode: effectiveProxyMode(accountOverride: candidate.proxyOverride, upstreamType: upstreamType),
                 routeLabel: routeLabel,
-                rewrittenModel: rewrittenModel
+                rewrittenModel: rewrittenModel,
+                requiresChatToResponsesTranslation: requiresTranslation
             )
         }
 
@@ -281,9 +291,10 @@ struct RelayRouter: Sendable {
                 protocolKind: protocolKind,
                 isCountTokens: isCountTokens,
                 upstreamType: upstreamType,
-                forwardedURI: forwardedURI,
+                forwardedURI: effectiveForwardedURI,
                 routeLabel: routeLabel,
                 rewrittenModel: rewrittenModel,
+                requiresChatToResponsesTranslation: requiresTranslation,
                 candidates: resolvedTargets
             )
         )
@@ -464,10 +475,8 @@ struct RelayRouter: Sendable {
         protocolKind: RelayProtocol
     ) -> String? {
         switch (upstreamType, protocolKind) {
-        case (.chatGPT, .openAIChatCompletions):
-            return "Protocol mismatch: ChatGPT subscription only supports OpenAI Responses (/v1/responses), not OpenAI Chat Completions (/v1/chat/completions)."
         case (.chatGPT, .anthropicMessages):
-            return "Protocol mismatch: ChatGPT subscription only supports OpenAI Responses (/v1/responses), not Anthropic Messages."
+            return "Protocol mismatch: ChatGPT subscription only supports OpenAI Responses (/v1/responses) and translated Chat Completions (/v1/chat/completions), not Anthropic Messages."
         case (.openAI, .anthropicMessages):
             return "Protocol mismatch: OpenAI API upstream does not support Anthropic Messages."
         default:

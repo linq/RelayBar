@@ -559,7 +559,8 @@ final class WebSocketUpgradeCoordinator: @unchecked Sendable {
             auth: .bearer(credential.accessToken),
             proxyMode: base.proxyMode,
             routeLabel: base.routeLabel,
-            rewrittenModel: base.rewrittenModel
+            rewrittenModel: base.rewrittenModel,
+            requiresChatToResponsesTranslation: base.requiresChatToResponsesTranslation
         )
     }
 
