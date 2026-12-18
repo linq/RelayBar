@@ -6,6 +6,11 @@ struct InspectedRequestBody: Sendable {
     let isStreaming: Bool
 }
 
+struct PreparedRequestBody: Sendable {
+    let data: Data
+    let parameterOverrideSummary: String?
+}
+
 enum RequestBodyInspector {
     static func inspect(body: Data) -> InspectedRequestBody {
         guard !body.isEmpty,
@@ -24,13 +29,16 @@ enum RequestBodyInspector {
         body: Data,
         protocolKind: RelayProtocol,
         isCountTokens: Bool,
-        rewrittenModel: String?
-    ) -> Data {
+        upstreamType: UpstreamType,
+        requestedModel: String?,
+        rewrittenModel: String?,
+        parameterOverrideRules: [ParameterOverrideRule] = []
+    ) -> PreparedRequestBody {
         guard !body.isEmpty,
               let rawObject = try? JSONSerialization.jsonObject(with: body),
               var json = rawObject as? [String: Any]
         else {
-            return body
+            return PreparedRequestBody(data: body, parameterOverrideSummary: nil)
         }
 
         var needsRewrite = false
@@ -39,6 +47,22 @@ enum RequestBodyInspector {
             if (json["model"] as? String) != rewrittenModel {
                 json["model"] = rewrittenModel
                 needsRewrite = true
+            }
+        }
+
+        var overrideSummary: String?
+        if !isCountTokens, !parameterOverrideRules.isEmpty {
+            let result = ParameterOverrideEngine.apply(
+                rules: parameterOverrideRules,
+                to: &json,
+                requestedModel: requestedModel,
+                effectiveModel: rewrittenModel ?? requestedModel,
+                upstreamType: upstreamType,
+                protocolKind: protocolKind
+            )
+            if result.modified {
+                needsRewrite = true
+                overrideSummary = result.summary
             }
         }
 
@@ -53,10 +77,10 @@ enum RequestBodyInspector {
         guard needsRewrite,
               let rewritten = try? JSONSerialization.data(withJSONObject: json)
         else {
-            return body
+            return PreparedRequestBody(data: body, parameterOverrideSummary: nil)
         }
 
-        return rewritten
+        return PreparedRequestBody(data: rewritten, parameterOverrideSummary: overrideSummary)
     }
 
     private static func isJSONBooleanTrue(_ value: Any?) -> Bool {

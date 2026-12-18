@@ -410,11 +410,14 @@ final class GatewayHTTPHandler: ChannelInboundHandler, RemovableChannelHandler, 
             return
         }
 
-        let forwardedBody = RequestBodyInspector.prepareForwardedBody(
+        let preparedBody = RequestBodyInspector.prepareForwardedBody(
             body: body,
             protocolKind: route.protocolKind,
             isCountTokens: route.isCountTokens,
-            rewrittenModel: route.rewrittenModel
+            upstreamType: route.upstreamType,
+            requestedModel: inspected.model,
+            rewrittenModel: route.rewrittenModel,
+            parameterOverrideRules: router.config.parameterOverrideRules
         )
 
         let observer: RequestMetricsObserver?
@@ -430,7 +433,8 @@ final class GatewayHTTPHandler: ChannelInboundHandler, RemovableChannelHandler, 
                 route: route.routeLabel,
                 upstreamType: route.upstreamType,
                 accountID: firstCandidate.accountID,
-                requestedModel: inspected.model
+                requestedModel: inspected.model,
+                parameterOverrideSummary: preparedBody.parameterOverrideSummary
             )
             observer = RequestMetricsObserver(
                 metadata: inFlight,
@@ -446,7 +450,7 @@ final class GatewayHTTPHandler: ChannelInboundHandler, RemovableChannelHandler, 
         let context = AttemptContext(
             requestID: requestID,
             requestHead: head,
-            forwardedBody: forwardedBody,
+            forwardedBody: preparedBody.data,
             route: route,
             isStreaming: inspected.isStreaming,
             requestedModel: inspected.model,

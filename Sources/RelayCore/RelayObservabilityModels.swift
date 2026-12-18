@@ -33,6 +33,7 @@ public struct InFlightRequestSnapshot: Sendable, Codable, Equatable, Identifiabl
     public let upstreamType: UpstreamType
     public let accountID: String
     public let requestedModel: String?
+    public let parameterOverrideSummary: String?
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -44,6 +45,7 @@ public struct InFlightRequestSnapshot: Sendable, Codable, Equatable, Identifiabl
         case upstreamType = "upstream_type"
         case accountID = "account_id"
         case requestedModel = "requested_model"
+        case parameterOverrideSummary = "parameter_override_summary"
     }
 
     public init(
@@ -55,7 +57,8 @@ public struct InFlightRequestSnapshot: Sendable, Codable, Equatable, Identifiabl
         route: String,
         upstreamType: UpstreamType,
         accountID: String,
-        requestedModel: String?
+        requestedModel: String?,
+        parameterOverrideSummary: String? = nil
     ) {
         self.id = id
         self.startedAt = startedAt
@@ -66,6 +69,7 @@ public struct InFlightRequestSnapshot: Sendable, Codable, Equatable, Identifiabl
         self.upstreamType = upstreamType
         self.accountID = accountID
         self.requestedModel = requestedModel
+        self.parameterOverrideSummary = parameterOverrideSummary
     }
 }
 
@@ -91,6 +95,7 @@ public struct RequestMetricRecord: Sendable, Codable, Equatable, Identifiable {
     public let tokensPerSecond: Double?
     public let tokensPerSecondBasis: TokensPerSecondBasis?
     public let errorSummary: String?
+    public let parameterOverrideSummary: String?
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -114,6 +119,7 @@ public struct RequestMetricRecord: Sendable, Codable, Equatable, Identifiable {
         case tokensPerSecond = "tokens_per_second"
         case tokensPerSecondBasis = "tokens_per_second_basis"
         case errorSummary = "error_summary"
+        case parameterOverrideSummary = "parameter_override_summary"
     }
 
     public init(
@@ -137,7 +143,8 @@ public struct RequestMetricRecord: Sendable, Codable, Equatable, Identifiable {
         durationMs: Double,
         tokensPerSecond: Double?,
         tokensPerSecondBasis: TokensPerSecondBasis? = nil,
-        errorSummary: String?
+        errorSummary: String?,
+        parameterOverrideSummary: String? = nil
     ) {
         self.id = id
         self.createdAt = createdAt
@@ -160,6 +167,7 @@ public struct RequestMetricRecord: Sendable, Codable, Equatable, Identifiable {
         self.tokensPerSecond = tokensPerSecond
         self.tokensPerSecondBasis = tokensPerSecondBasis
         self.errorSummary = errorSummary
+        self.parameterOverrideSummary = parameterOverrideSummary
     }
 
     public var isSuccess: Bool {

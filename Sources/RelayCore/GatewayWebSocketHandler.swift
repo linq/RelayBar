@@ -1014,10 +1014,11 @@ final class GatewayWebSocketHandler: ChannelInboundHandler, @unchecked Sendable 
             let requestedModel = json["model"] as? String
             var effectiveRoute = accepted.route.routeLabel
             var rewrittenModel = accepted.route.rewrittenModel
+            let currentConfig = coordinator.configBox.current
 
             if !accepted.hasExplicitPrefix {
                 let router = RelayRouter(
-                    config: coordinator.configBox.current,
+                    config: currentConfig,
                     healthRegistry: coordinator.healthRegistry
                 )
                 if let matched = router.matchModelRule(for: requestedModel),
@@ -1030,17 +1031,35 @@ final class GatewayWebSocketHandler: ChannelInboundHandler, @unchecked Sendable 
                 }
             }
 
+            var needsSerialize = false
             if let rewrittenModel, !rewrittenModel.isEmpty, rewrittenModel != requestedModel {
                 json["model"] = rewrittenModel
-                if let serialized = try? JSONSerialization.data(withJSONObject: json) {
-                    outgoingText = String(decoding: serialized, as: UTF8.self)
-                }
+                needsSerialize = true
+            }
+
+            let overrideResult = ParameterOverrideEngine.apply(
+                rules: currentConfig.parameterOverrideRules,
+                to: &json,
+                requestedModel: requestedModel,
+                effectiveModel: rewrittenModel ?? requestedModel,
+                upstreamType: accepted.target.upstreamType,
+                protocolKind: .openAIResponses
+            )
+            if overrideResult.modified {
+                needsSerialize = true
+            }
+
+            if needsSerialize,
+               let serialized = try? JSONSerialization.data(withJSONObject: json)
+            {
+                outgoingText = String(decoding: serialized, as: UTF8.self)
             }
 
             beginTurn(
                 requestedModel: requestedModel,
                 mappedModel: rewrittenModel,
-                routeLabel: effectiveRoute
+                routeLabel: effectiveRoute,
+                parameterOverrideSummary: overrideResult.summary
             )
         }
 
@@ -1050,7 +1069,8 @@ final class GatewayWebSocketHandler: ChannelInboundHandler, @unchecked Sendable 
     private func beginTurn(
         requestedModel: String?,
         mappedModel: String?,
-        routeLabel: String
+        routeLabel: String,
+        parameterOverrideSummary: String? = nil
     ) {
         let now = coordinator.clock.now
         let inFlight = InFlightRequestSnapshot(
@@ -1062,7 +1082,8 @@ final class GatewayWebSocketHandler: ChannelInboundHandler, @unchecked Sendable 
             route: routeLabel,
             upstreamType: accepted.target.upstreamType,
             accountID: accepted.target.accountID,
-            requestedModel: requestedModel
+            requestedModel: requestedModel,
+            parameterOverrideSummary: parameterOverrideSummary
         )
         let observer = RequestMetricsObserver(
             metadata: inFlight,

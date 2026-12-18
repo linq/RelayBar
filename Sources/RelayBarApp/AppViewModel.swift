@@ -1210,6 +1210,74 @@ final class AppViewModel {
         }
     }
 
+    // MARK: - Parameter Override Rules
+
+    func saveParameterOverrideRule(_ rule: ParameterOverrideRule) {
+        var nextPersisted = persistedConfig
+        if let idx = nextPersisted.parameterOverrideRules.firstIndex(where: { $0.id == rule.id }) {
+            nextPersisted.parameterOverrideRules[idx] = rule
+        } else {
+            nextPersisted.parameterOverrideRules.append(rule)
+        }
+        Task { [weak self] in
+            guard let self else { return }
+            _ = await self.commitConfiguration(
+                persisted: nextPersisted,
+                credentials: self.credentials,
+                successMessage: "Saved override \(rule.displayLabel)",
+                target: .providers
+            )
+        }
+    }
+
+    func toggleParameterOverrideRule(id: String) {
+        var nextPersisted = persistedConfig
+        if let idx = nextPersisted.parameterOverrideRules.firstIndex(where: { $0.id == id }) {
+            nextPersisted.parameterOverrideRules[idx].isEnabled.toggle()
+        }
+        Task { [weak self] in
+            guard let self else { return }
+            _ = await self.commitConfiguration(
+                persisted: nextPersisted,
+                credentials: self.credentials,
+                successMessage: nil,
+                target: .providers
+            )
+        }
+    }
+
+    func deleteParameterOverrideRule(id: String) {
+        var nextPersisted = persistedConfig
+        nextPersisted.parameterOverrideRules.removeAll { $0.id == id }
+        Task { [weak self] in
+            guard let self else { return }
+            _ = await self.commitConfiguration(
+                persisted: nextPersisted,
+                credentials: self.credentials,
+                successMessage: "Removed parameter rule",
+                target: .providers
+            )
+        }
+    }
+
+    func moveParameterOverrideRule(id: String, delta: Int) {
+        var nextPersisted = persistedConfig
+        guard let idx = nextPersisted.parameterOverrideRules.firstIndex(where: { $0.id == id }) else { return }
+        let targetIndex = idx + delta
+        guard (0..<nextPersisted.parameterOverrideRules.count).contains(targetIndex) else { return }
+        let rule = nextPersisted.parameterOverrideRules.remove(at: idx)
+        nextPersisted.parameterOverrideRules.insert(rule, at: targetIndex)
+        Task { [weak self] in
+            guard let self else { return }
+            _ = await self.commitConfiguration(
+                persisted: nextPersisted,
+                credentials: self.credentials,
+                successMessage: nil,
+                target: .providers
+            )
+        }
+    }
+
     // MARK: - General Settings & History
 
     func applyGeneralSettings(

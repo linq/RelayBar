@@ -706,6 +706,27 @@ struct RequestLogsPageView: View {
                 value: LunarFormatting.protocolDisplayName(record.protocolKind),
                 palette: palette
             )
+            if let overrideSummary = record.parameterOverrideSummary, !overrideSummary.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Overrides")
+                        .font(LunarTypography.body())
+                        .foregroundStyle(palette.textSecondary)
+
+                    Text(overrideSummary)
+                        .font(LunarTypography.metricDigit(size: 11, weight: .semibold))
+                        .foregroundStyle(palette.accentGoldText)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 6)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(palette.readoutFill)
+                        )
+                }
+                .padding(.top, 2)
+            }
         }
     }
 

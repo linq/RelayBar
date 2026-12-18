@@ -296,6 +296,7 @@ public struct RelayPersistedConfig: Sendable, Equatable, Codable {
     public var selectedChatGPTAccountID: String?
     public var defaultUpstreams: ProtocolDefaultUpstreams
     public var routingRules: [ModelRoutingRule]
+    public var parameterOverrideRules: [ParameterOverrideRule]
 
     public init(
         host: String = "127.0.0.1",
@@ -310,7 +311,8 @@ public struct RelayPersistedConfig: Sendable, Equatable, Codable {
         primaryAccountIDs: [UpstreamType: String] = [:],
         selectedChatGPTAccountID: String? = nil,
         defaultUpstreams: ProtocolDefaultUpstreams = ProtocolDefaultUpstreams(),
-        routingRules: [ModelRoutingRule] = []
+        routingRules: [ModelRoutingRule] = [],
+        parameterOverrideRules: [ParameterOverrideRule] = []
     ) {
         self.host = host
         self.port = port
@@ -325,6 +327,44 @@ public struct RelayPersistedConfig: Sendable, Equatable, Codable {
         self.selectedChatGPTAccountID = selectedChatGPTAccountID
         self.defaultUpstreams = defaultUpstreams
         self.routingRules = routingRules
+        self.parameterOverrideRules = parameterOverrideRules
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case host
+        case port
+        case localAuthEnabled
+        case retentionDays
+        case defaultProxyMode
+        case upstreamProxyOverrides
+        case openAIAccounts
+        case bailianAccounts
+        case chatGPTAccounts
+        case primaryAccountIDs
+        case selectedChatGPTAccountID
+        case defaultUpstreams
+        case routingRules
+        case parameterOverrideRules
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            host: try container.decodeIfPresent(String.self, forKey: .host) ?? "127.0.0.1",
+            port: try container.decodeIfPresent(Int.self, forKey: .port) ?? 8787,
+            localAuthEnabled: try container.decodeIfPresent(Bool.self, forKey: .localAuthEnabled) ?? false,
+            retentionDays: try container.decodeIfPresent(Int.self, forKey: .retentionDays) ?? 90,
+            defaultProxyMode: try container.decodeIfPresent(UpstreamProxyMode.self, forKey: .defaultProxyMode) ?? .systemDefault,
+            upstreamProxyOverrides: try container.decodeIfPresent([UpstreamType: UpstreamProxyMode].self, forKey: .upstreamProxyOverrides) ?? [:],
+            openAIAccounts: try container.decodeIfPresent([OpenAIAccountConfig].self, forKey: .openAIAccounts) ?? [],
+            bailianAccounts: try container.decodeIfPresent([BailianAccountConfig].self, forKey: .bailianAccounts) ?? [],
+            chatGPTAccounts: try container.decodeIfPresent([ChatGPTAccountConfig].self, forKey: .chatGPTAccounts) ?? [],
+            primaryAccountIDs: try container.decodeIfPresent([UpstreamType: String].self, forKey: .primaryAccountIDs) ?? [:],
+            selectedChatGPTAccountID: try container.decodeIfPresent(String.self, forKey: .selectedChatGPTAccountID),
+            defaultUpstreams: try container.decodeIfPresent(ProtocolDefaultUpstreams.self, forKey: .defaultUpstreams) ?? ProtocolDefaultUpstreams(),
+            routingRules: try container.decodeIfPresent([ModelRoutingRule].self, forKey: .routingRules) ?? [],
+            parameterOverrideRules: try container.decodeIfPresent([ParameterOverrideRule].self, forKey: .parameterOverrideRules) ?? []
+        )
     }
 }
 
@@ -395,6 +435,7 @@ public struct RelayGatewayConfig: Sendable, Equatable {
     public var upstreamProxyOverrides: [UpstreamType: UpstreamProxyMode]
     public var defaultUpstreams: ProtocolDefaultUpstreams
     public var routingRules: [ModelRoutingRule]
+    public var parameterOverrideRules: [ParameterOverrideRule]
     public var credentials: RelayCredentials
     public var chatGPTOAuth: ChatGPTOAuthConfiguration
     public var chatGPTQuotaPollInterval: TimeInterval
@@ -442,6 +483,7 @@ public struct RelayGatewayConfig: Sendable, Equatable {
         self.upstreamProxyOverrides = [:]
         self.defaultUpstreams = ProtocolDefaultUpstreams()
         self.routingRules = []
+        self.parameterOverrideRules = []
         self.chatGPTOAuth = chatGPTOAuth
         self.chatGPTQuotaPollInterval = max(0.01, chatGPTQuotaPollInterval)
         self.dataDirectory = dataDirectory
@@ -470,6 +512,7 @@ public struct RelayGatewayConfig: Sendable, Equatable {
         self.upstreamProxyOverrides = persisted.upstreamProxyOverrides
         self.defaultUpstreams = persisted.defaultUpstreams
         self.routingRules = persisted.routingRules
+        self.parameterOverrideRules = persisted.parameterOverrideRules
         self.credentials = credentials
         self.chatGPTOAuth = chatGPTOAuth
         self.chatGPTQuotaPollInterval = max(0.01, chatGPTQuotaPollInterval)
@@ -492,7 +535,8 @@ public struct RelayGatewayConfig: Sendable, Equatable {
             primaryAccountIDs: primaryAccountIDs,
             selectedChatGPTAccountID: selectedChatGPTAccountID,
             defaultUpstreams: defaultUpstreams,
-            routingRules: routingRules
+            routingRules: routingRules,
+            parameterOverrideRules: parameterOverrideRules
         )
     }
 

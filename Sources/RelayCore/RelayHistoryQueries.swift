@@ -532,7 +532,8 @@ extension SQLiteMetricsStore {
                     upstream_type, account_id, requested_model, mapped_model,
                     status_code, input_tokens, output_tokens, cached_tokens,
                     cache_creation_tokens, cache_read_tokens,
-                    ttft_ms, duration_ms, tokens_per_second, tokens_per_second_basis, error_summary
+                    ttft_ms, duration_ms, tokens_per_second, tokens_per_second_basis, error_summary,
+                    parameter_override_summary
                 FROM request_metrics
                 \(whereClause)
                 ORDER BY created_at DESC, rowid DESC

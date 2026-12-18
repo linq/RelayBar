@@ -279,7 +279,8 @@ final class RequestMetricsObserver: @unchecked Sendable {
                 durationMs: durationMs,
                 tokensPerSecond: tokensPerSecond,
                 tokensPerSecondBasis: tokensPerSecondBasis,
-                errorSummary: errorSummary
+                errorSummary: errorSummary,
+                parameterOverrideSummary: metadata.parameterOverrideSummary
             )
         }
     }

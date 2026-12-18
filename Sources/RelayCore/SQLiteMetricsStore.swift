@@ -44,8 +44,9 @@ final class SQLiteMetricsStore: @unchecked Sendable {
                 upstream_type, account_id, requested_model, mapped_model,
                 status_code, input_tokens, output_tokens, cached_tokens,
                 cache_creation_tokens, cache_read_tokens,
-                ttft_ms, duration_ms, tokens_per_second, tokens_per_second_basis, error_summary
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                ttft_ms, duration_ms, tokens_per_second, tokens_per_second_basis, error_summary,
+                parameter_override_summary
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
             """
             var stmt: OpaquePointer?
             guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
@@ -74,6 +75,7 @@ final class SQLiteMetricsStore: @unchecked Sendable {
             bindOptionalDouble(stmt, index: 19, value: record.tokensPerSecond)
             bindOptionalText(stmt, index: 20, value: record.tokensPerSecondBasis?.rawValue)
             bindOptionalText(stmt, index: 21, value: record.errorSummary)
+            bindOptionalText(stmt, index: 22, value: record.parameterOverrideSummary)
 
             let stepResult = sqlite3_step(stmt)
             guard stepResult == SQLITE_DONE else {
@@ -94,7 +96,8 @@ final class SQLiteMetricsStore: @unchecked Sendable {
                 upstream_type, account_id, requested_model, mapped_model,
                 status_code, input_tokens, output_tokens, cached_tokens,
                 cache_creation_tokens, cache_read_tokens,
-                ttft_ms, duration_ms, tokens_per_second, tokens_per_second_basis, error_summary
+                ttft_ms, duration_ms, tokens_per_second, tokens_per_second_basis, error_summary,
+                parameter_override_summary
             FROM request_metrics
             ORDER BY created_at DESC, rowid DESC
             LIMIT ?;
@@ -239,7 +242,8 @@ final class SQLiteMetricsStore: @unchecked Sendable {
                     duration_ms REAL NOT NULL,
                     tokens_per_second REAL,
                     tokens_per_second_basis TEXT,
-                    error_summary TEXT
+                    error_summary TEXT,
+                    parameter_override_summary TEXT
                 );
                 CREATE INDEX IF NOT EXISTS idx_request_metrics_created_at
                     ON request_metrics(created_at DESC);
@@ -276,6 +280,9 @@ final class SQLiteMetricsStore: @unchecked Sendable {
         }
         if !existingColumns.contains("cache_read_tokens") {
             try executeSimple(db, sql: "ALTER TABLE request_metrics ADD COLUMN cache_read_tokens INTEGER;")
+        }
+        if !existingColumns.contains("parameter_override_summary") {
+            try executeSimple(db, sql: "ALTER TABLE request_metrics ADD COLUMN parameter_override_summary TEXT;")
         }
     }
 
@@ -381,6 +388,7 @@ final class SQLiteMetricsStore: @unchecked Sendable {
         let tokensPerSecond = columnOptionalDouble(stmt, index: 18)
         let tokensPerSecondBasisRaw = columnOptionalString(stmt, index: 19)
         let errorSummary = columnOptionalString(stmt, index: 20)
+        let parameterOverrideSummary = columnOptionalString(stmt, index: 21)
 
         return RequestMetricRecord(
             id: id,
@@ -403,7 +411,8 @@ final class SQLiteMetricsStore: @unchecked Sendable {
             durationMs: durationMs,
             tokensPerSecond: tokensPerSecond,
             tokensPerSecondBasis: tokensPerSecondBasisRaw.flatMap(TokensPerSecondBasis.init(rawValue:)),
-            errorSummary: errorSummary
+            errorSummary: errorSummary,
+            parameterOverrideSummary: parameterOverrideSummary
         )
     }
 }

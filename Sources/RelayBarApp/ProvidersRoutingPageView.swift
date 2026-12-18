@@ -31,14 +31,24 @@ private enum RuleEditorContext: Identifiable {
     }
 }
 
+private enum RightColumnRulesTab: String, CaseIterable, Identifiable {
+    case routing
+    case params
+
+    var id: String { rawValue }
+}
+
 struct ProvidersRoutingPageView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Bindable var viewModel: AppViewModel
     @Namespace private var providerNamespace
     @Namespace private var snippetNamespace
+    @Namespace private var rulesTabNamespace
 
     @ViewState private var accountEditorContext: AccountEditorContext? = nil
     @ViewState private var ruleEditorContext: RuleEditorContext? = nil
+    @ViewState private var parameterRuleEditorContext: ParameterRuleEditorContext? = nil
+    @ViewState private var selectedRulesTab: RightColumnRulesTab = .routing
 
     var body: some View {
         let palette = LunarPalette(colorScheme: colorScheme)
@@ -64,6 +74,12 @@ struct ProvidersRoutingPageView: View {
         }
         .sheet(item: $ruleEditorContext) { context in
             RoutingRuleEditorSheet(
+                context: context,
+                viewModel: viewModel
+            )
+        }
+        .sheet(item: $parameterRuleEditorContext) { context in
+            ParameterOverrideRuleEditorSheet(
                 context: context,
                 viewModel: viewModel
             )
@@ -499,17 +515,19 @@ struct ProvidersRoutingPageView: View {
 
     private func routingAndSnippetsColumn(palette: LunarPalette) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            // Routing header
+            // Routing / Parameter Overrides header
             HStack(spacing: 8) {
-                Text("MODEL ROUTING")
-                    .font(LunarTypography.eyebrow())
-                    .tracking(1.3)
-                    .foregroundStyle(palette.textTertiary)
+                rulesTabSegmentControl(palette: palette)
 
                 Spacer()
 
                 Button {
-                    ruleEditorContext = .add
+                    switch selectedRulesTab {
+                    case .routing:
+                        ruleEditorContext = .add
+                    case .params:
+                        parameterRuleEditorContext = .add
+                    }
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: "plus")
@@ -521,31 +539,61 @@ struct ProvidersRoutingPageView: View {
             }
             .padding(.bottom, 8)
 
-            // Ordered routing rules list
+            // Ordered rules list
             LunarSectionFrame {
-                let rules = viewModel.persistedConfig.routingRules
-                if rules.isEmpty {
-                    VStack(spacing: 6) {
-                        Spacer()
-                        Text("No model rules — uses protocol defaults")
-                            .font(LunarTypography.body())
-                            .foregroundStyle(palette.textTertiary)
-                        Spacer()
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    ScrollView(.vertical, showsIndicators: false) {
-                        VStack(spacing: 5) {
-                            ForEach(Array(rules.enumerated()), id: \.element.id) { index, rule in
-                                routingRuleRow(
-                                    rule: rule,
-                                    index: index,
-                                    total: rules.count,
-                                    palette: palette
-                                )
-                            }
+                switch selectedRulesTab {
+                case .routing:
+                    let rules = viewModel.persistedConfig.routingRules
+                    if rules.isEmpty {
+                        VStack(spacing: 6) {
+                            Spacer()
+                            Text("No model rules — uses protocol defaults")
+                                .font(LunarTypography.body())
+                                .foregroundStyle(palette.textTertiary)
+                            Spacer()
                         }
-                        .padding(7)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
+                        ScrollView(.vertical, showsIndicators: false) {
+                            VStack(spacing: 5) {
+                                ForEach(Array(rules.enumerated()), id: \.element.id) { index, rule in
+                                    routingRuleRow(
+                                        rule: rule,
+                                        index: index,
+                                        total: rules.count,
+                                        palette: palette
+                                    )
+                                }
+                            }
+                            .padding(7)
+                        }
+                    }
+
+                case .params:
+                    let paramRules = viewModel.persistedConfig.parameterOverrideRules
+                    if paramRules.isEmpty {
+                        VStack(spacing: 6) {
+                            Spacer()
+                            Text("No parameter override rules")
+                                .font(LunarTypography.body())
+                                .foregroundStyle(palette.textTertiary)
+                            Spacer()
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
+                        ScrollView(.vertical, showsIndicators: false) {
+                            VStack(spacing: 5) {
+                                ForEach(Array(paramRules.enumerated()), id: \.element.id) { index, rule in
+                                    parameterOverrideRuleRow(
+                                        rule: rule,
+                                        index: index,
+                                        total: paramRules.count,
+                                        palette: palette
+                                    )
+                                }
+                            }
+                            .padding(7)
+                        }
                     }
                 }
             }
@@ -652,6 +700,198 @@ struct ProvidersRoutingPageView: View {
                 .fill(palette.insetFill)
         )
         .opacity(rule.isEnabled ? 1.0 : 0.58)
+    }
+
+    private func rulesTabSegmentControl(palette: LunarPalette) -> some View {
+        HStack(spacing: 2) {
+            rulesTabButton(
+                tab: .routing,
+                title: "Routing",
+                count: viewModel.persistedConfig.routingRules.count,
+                palette: palette
+            )
+            rulesTabButton(
+                tab: .params,
+                title: "Params",
+                count: viewModel.persistedConfig.parameterOverrideRules.count,
+                palette: palette
+            )
+        }
+        .padding(2)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(palette.tabTrackFill)
+        )
+    }
+
+    private func rulesTabButton(
+        tab: RightColumnRulesTab,
+        title: String,
+        count: Int,
+        palette: LunarPalette
+    ) -> some View {
+        let isSelected = selectedRulesTab == tab
+        return Button {
+            withAnimation(.spring(response: 0.22, dampingFraction: 0.86)) {
+                selectedRulesTab = tab
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Text(title)
+                    .font(LunarTypography.metricDigit(size: 10.5, weight: isSelected ? .bold : .medium))
+                    .foregroundStyle(isSelected ? palette.textPrimary : palette.textSecondary)
+
+                Text("\(count)")
+                    .font(LunarTypography.metricDigit(size: 9.5, weight: .bold))
+                    .foregroundStyle(isSelected ? palette.accentGoldText : palette.textTertiary)
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 22)
+            .background {
+                if isSelected {
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(palette.tabActiveFill)
+                        .shadow(
+                            color: palette.isDark ? .clear : palette.shadowTint,
+                            radius: 2,
+                            y: 1
+                        )
+                        .matchedGeometryEffect(id: "rulesTab", in: rulesTabNamespace)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func parameterOverrideRuleRow(
+        rule: ParameterOverrideRule,
+        index: Int,
+        total: Int,
+        palette: LunarPalette
+    ) -> some View {
+        let opPreview: String = {
+            let parts = rule.bodyOperations.prefix(2).map(\.compactDescription)
+            let extra = rule.bodyOperations.count - parts.count
+            let base = parts.joined(separator: ", ")
+            return extra > 0 ? "\(base) +\(extra)" : base
+        }()
+
+        return HStack(spacing: 6) {
+            Text("\(index + 1)")
+                .font(LunarTypography.metricDigit(size: 10, weight: .bold))
+                .foregroundStyle(palette.textTertiary)
+                .frame(width: 14, alignment: .trailing)
+
+            VStack(alignment: .leading, spacing: 2.5) {
+                HStack(spacing: 5) {
+                    Text(rule.pattern)
+                        .font(LunarTypography.metricDigit(size: 11.5, weight: .bold))
+                        .foregroundStyle(rule.isEnabled ? palette.textPrimary : palette.textSecondary)
+                        .lineLimit(1)
+
+                    if !opPreview.isEmpty {
+                        Text(opPreview)
+                            .font(LunarTypography.metricDigit(size: 10, weight: .semibold))
+                            .foregroundStyle(palette.accentGoldText)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                }
+
+                HStack(spacing: 4) {
+                    if let upstream = rule.upstreamType {
+                        Text(LunarFormatting.upstreamShortLabel(upstream))
+                            .font(LunarTypography.microBadge())
+                            .foregroundStyle(palette.textSecondary)
+                            .padding(.horizontal, 5.5)
+                            .padding(.vertical, 1)
+                            .background(
+                                Capsule(style: .circular)
+                                    .fill(palette.pillBackground)
+                            )
+                    }
+
+                    if let proto = rule.protocolKind {
+                        Text(protocolShortBadge(proto))
+                            .font(LunarTypography.microBadge())
+                            .foregroundStyle(palette.textSecondary)
+                            .padding(.horizontal, 5.5)
+                            .padding(.vertical, 1)
+                            .background(
+                                Capsule(style: .circular)
+                                    .fill(palette.pillBackground)
+                            )
+                    }
+
+                    if rule.matchTarget == .requestedModel {
+                        Text("Client")
+                            .font(LunarTypography.microBadge())
+                            .foregroundStyle(palette.textTertiary)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(
+                                Capsule(style: .circular)
+                                    .fill(palette.pillBackground)
+                            )
+                    }
+
+                    if rule.upstreamType == nil && rule.protocolKind == nil && rule.matchTarget == .effectiveModel {
+                        Text("All")
+                            .font(LunarTypography.microBadge())
+                            .foregroundStyle(palette.textTertiary)
+                            .padding(.horizontal, 5.5)
+                            .padding(.vertical, 1)
+                            .background(
+                                Capsule(style: .circular)
+                                    .fill(palette.pillBackground)
+                            )
+                    }
+                }
+            }
+
+            Spacer(minLength: 4)
+
+            HStack(spacing: 2) {
+                compactRuleIconButton("chevron.up", disabled: index == 0, palette: palette) {
+                    viewModel.moveParameterOverrideRule(id: rule.id, delta: -1)
+                }
+                compactRuleIconButton("chevron.down", disabled: index == total - 1, palette: palette) {
+                    viewModel.moveParameterOverrideRule(id: rule.id, delta: 1)
+                }
+                Button {
+                    viewModel.toggleParameterOverrideRule(id: rule.id)
+                } label: {
+                    Image(systemName: rule.isEnabled ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(rule.isEnabled ? palette.mint : palette.textTertiary)
+                        .frame(width: 20, height: 20)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                compactRuleIconButton("pencil", disabled: false, palette: palette) {
+                    parameterRuleEditorContext = .edit(rule)
+                }
+                compactRuleIconButton("trash", disabled: false, palette: palette) {
+                    viewModel.deleteParameterOverrideRule(id: rule.id)
+                }
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .background(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(palette.insetFill)
+        )
+        .opacity(rule.isEnabled ? 1.0 : 0.58)
+    }
+
+    private func protocolShortBadge(_ protocolKind: RelayProtocol) -> String {
+        switch protocolKind {
+        case .openAIChatCompletions: return "Chat"
+        case .openAIResponses: return "Responses"
+        case .anthropicMessages: return "Anthropic"
+        }
     }
 
     private func protocolDefaultsStrip(palette: LunarPalette) -> some View {
