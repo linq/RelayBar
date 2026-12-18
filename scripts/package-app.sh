@@ -11,6 +11,7 @@ APP_NAME="RelayBar"
 EXECUTABLE_NAME="RelayBarApp"
 VERSION=""
 BUILD_NUMBER=""
+ARCH=""
 
 usage() {
     cat <<'EOF'
@@ -25,6 +26,7 @@ Options:
   --version <ver>        CFBundleShortVersionString (default: parsed from RelayCore.swift)
   --build-number <num>   CFBundleVersion (default: git commit count or 1)
   --bundle-id <id>       CFBundleIdentifier (default: dev.relaybar.app)
+  --arch <arch>          Target architecture passed to swift build (e.g. arm64)
   -h, --help             Show this help message
 EOF
 }
@@ -53,6 +55,11 @@ while [[ $# -gt 0 ]]; do
         --bundle-id)
             [[ $# -ge 2 ]] || { echo "error: --bundle-id requires a value" >&2; exit 1; }
             BUNDLE_ID="$2"
+            shift 2
+            ;;
+        --arch)
+            [[ $# -ge 2 ]] || { echo "error: --arch requires a value" >&2; exit 1; }
+            ARCH="$2"
             shift 2
             ;;
         -h|--help)
@@ -87,7 +94,11 @@ cleanup() {
 trap cleanup EXIT
 
 echo "==> Building ${EXECUTABLE_NAME} (release)..."
-BUILD_FLAGS=(-c release --product "${EXECUTABLE_NAME}")
+ARCH_FLAGS=()
+if [[ -n "${ARCH}" ]]; then
+    ARCH_FLAGS+=(--arch "${ARCH}")
+fi
+BUILD_FLAGS=(-c release "${ARCH_FLAGS[@]}" --product "${EXECUTABLE_NAME}")
 if [[ -f "${REPO_ROOT}/Package.resolved" ]]; then
     BUILD_FLAGS+=(--only-use-versions-from-resolved-file)
 fi
@@ -97,7 +108,7 @@ fi
     swift build "${BUILD_FLAGS[@]}"
 )
 
-BIN_DIR="$(cd "${REPO_ROOT}" && swift build -c release --show-bin-path)"
+BIN_DIR="$(cd "${REPO_ROOT}" && swift build -c release "${ARCH_FLAGS[@]}" --show-bin-path)"
 BUILT_BINARY="${BIN_DIR}/${EXECUTABLE_NAME}"
 if [[ ! -x "${BUILT_BINARY}" ]]; then
     echo "error: expected release binary at ${BUILT_BINARY}" >&2
