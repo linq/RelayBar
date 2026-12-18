@@ -419,6 +419,8 @@ final class VibrancyPanelController: NSObject, NSWindowDelegate {
     private func layoutSubviews(forCardHeight height: CGFloat) {
         let winSize = windowSize(forCardHeight: height)
         let cardRect = cardRectInContainer(height: height)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         if let containerView {
             containerView.frame = NSRect(origin: .zero, size: winSize)
             containerView.updateCardRect(cardRect)
@@ -427,6 +429,7 @@ final class VibrancyPanelController: NSObject, NSWindowDelegate {
             effectView.frame = cardRect
             hostingView.frame = effectView.bounds
         }
+        CATransaction.commit()
     }
 
     // MARK: - Transient Dismissal

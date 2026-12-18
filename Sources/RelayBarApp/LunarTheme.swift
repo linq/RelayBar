@@ -779,30 +779,25 @@ struct LunarStatusDot: View {
                     .frame(width: size + 5, height: size + 5)
                     .scaleEffect(pulse ? 1.15 : 0.78)
                     .opacity(pulse ? 0.15 : 0.65)
+                    .animation(
+                        .easeInOut(duration: 1.05).repeatForever(autoreverses: true),
+                        value: pulse
+                    )
             }
             Circle()
                 .fill(color)
                 .frame(width: size, height: size)
         }
         .frame(width: size + 5, height: size + 5)
-        .onAppear {
-            updatePulseAnimation(isPulsing)
-        }
-        .onChange(of: isPulsing) { _, newValue in
-            updatePulseAnimation(newValue)
-        }
-    }
-
-    private func updatePulseAnimation(_ active: Bool) {
-        if active {
+        .task(id: isPulsing) {
+            // Scope the repeating pulse strictly to the halo Circle's `.animation(..., value: pulse)`
+            // and defer activation out of the current layout pass so it never leaks into sibling or
+            // parent VStack/NSHostingView frame updates.
             pulse = false
-            withAnimation(.easeInOut(duration: 1.05).repeatForever(autoreverses: true)) {
-                pulse = true
-            }
-        } else {
-            withAnimation(.default) {
-                pulse = false
-            }
+            guard isPulsing else { return }
+            await Task.yield()
+            guard !Task.isCancelled else { return }
+            pulse = true
         }
     }
 }
