@@ -27,33 +27,39 @@ struct MenuBarPanelView: View {
 
     var body: some View {
         let palette = LunarPalette(colorScheme: colorScheme)
+        let cornerRadius = VibrancyPanelController.cornerRadius
 
         VStack(alignment: .leading, spacing: 0) {
             gatewayHeaderRow(palette: palette)
-                .padding(.horizontal, 14)
-                .padding(.top, 13)
-                .padding(.bottom, 11)
-
-            panelDivider(palette: palette)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 10)
+                .background(palette.panelHeaderTint)
 
             chatGPTQuotaSection(palette: palette)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 11)
 
-            panelDivider(palette: palette)
+            panelDivider(palette: palette, inset: 14)
 
             requestsSection(palette: palette)
                 .padding(.horizontal, 14)
-                .padding(.vertical, 11)
+                .padding(.vertical, 10)
 
-            panelDivider(palette: palette)
+            panelDivider(palette: palette, inset: 14)
 
             footerRow(palette: palette)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 7)
+                .padding(.horizontal, 10)
+                .padding(.top, 8)
+                .padding(.bottom, 10)
         }
         .frame(width: VibrancyPanelController.panelWidth)
         .fixedSize(horizontal: false, vertical: true)
+        .background(palette.panelTintFill)
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .strokeBorder(palette.panelInnerHighlight, lineWidth: 0.5)
+        )
         .onGeometryChange(for: CGFloat.self) { proxy in
             proxy.size.height
         } action: { newHeight in
@@ -66,26 +72,17 @@ struct MenuBarPanelView: View {
     private func gatewayHeaderRow(palette: LunarPalette) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 8) {
-                LunarStatusDot(
-                    color: gatewayDotColor(palette: palette),
-                    size: 7,
-                    isPulsing: viewModel.statusIconState == .active
-                )
-
-                Text(viewModel.isRunning ? viewModel.endpointDisplayString : "Gateway Stopped")
-                    .font(viewModel.isRunning ? LunarTypography.metricDigit(size: 12.5, weight: .bold) : LunarTypography.panelTitle())
-                    .foregroundStyle(viewModel.isRunning ? palette.textPrimary : palette.textSecondary)
-                    .lineLimit(1)
-
-                Button {
+                GatewayEndpointPill(
+                    dotColor: gatewayDotColor(palette: palette),
+                    isPulsing: viewModel.statusIconState == .active,
+                    title: viewModel.isRunning ? viewModel.endpointDisplayString : "Gateway Stopped",
+                    isRunning: viewModel.isRunning,
+                    justCopied: viewModel.justCopiedBaseURL,
+                    helpText: viewModel.justCopiedBaseURL ? "Copied \(viewModel.baseURLString)" : "Copy \(viewModel.baseURLString)",
+                    palette: palette
+                ) {
                     viewModel.copyBaseURL()
-                } label: {
-                    Image(systemName: viewModel.justCopiedBaseURL ? "checkmark" : "doc.on.doc")
-                        .font(.system(size: 11, weight: .semibold))
                 }
-                .buttonStyle(LunarVibrancyIconButtonStyle(isHighlighted: viewModel.justCopiedBaseURL))
-                .help(viewModel.justCopiedBaseURL ? "Copied \(viewModel.baseURLString)" : "Copy \(viewModel.baseURLString)")
-                .accessibilityLabel("Copy Base URL")
 
                 Spacer(minLength: 8)
 
@@ -115,7 +112,7 @@ struct MenuBarPanelView: View {
         case .ready:
             return palette.mint
         case .active:
-            return palette.accentGold
+            return palette.panelAccent
         }
     }
 
@@ -127,7 +124,7 @@ struct MenuBarPanelView: View {
                 Text("CHATGPT")
                     .font(LunarTypography.eyebrow())
                     .tracking(1.1)
-                    .foregroundStyle(palette.textTertiary)
+                    .foregroundStyle(palette.panelTextTertiary)
 
                 if viewModel.chatGPTQuotas.count > 1, let active = viewModel.activeChatGPTQuota {
                     Button {
@@ -138,17 +135,17 @@ struct MenuBarPanelView: View {
                         HStack(spacing: 4) {
                             Text(active.displayName)
                                 .font(LunarTypography.body())
-                                .foregroundStyle(palette.textPrimary)
+                                .foregroundStyle(palette.panelTextPrimary)
                                 .lineLimit(1)
                             Image(systemName: "chevron.down")
                                 .font(.system(size: 8.5, weight: .bold))
-                                .foregroundStyle(palette.textTertiary)
+                                .foregroundStyle(palette.panelTextTertiary)
                                 .rotationEffect(.degrees(isAccountPickerExpanded ? 180 : 0))
                         }
                         .padding(.horizontal, 7)
                         .padding(.vertical, 2.5)
                         .background(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
                                 .fill(palette.vibrancyPillFill)
                         )
                     }
@@ -161,7 +158,7 @@ struct MenuBarPanelView: View {
                 } else if let active = viewModel.activeChatGPTQuota {
                     Text(active.displayName)
                         .font(LunarTypography.body())
-                        .foregroundStyle(palette.textSecondary)
+                        .foregroundStyle(palette.panelTextSecondary)
                         .lineLimit(1)
 
                     if let plan = active.planType, !plan.isEmpty {
@@ -206,12 +203,12 @@ struct MenuBarPanelView: View {
                                 HStack(spacing: 6) {
                                     Image(systemName: isSelected ? "checkmark" : "")
                                         .font(.system(size: 9.5, weight: .bold))
-                                        .foregroundStyle(palette.accentGoldText)
+                                        .foregroundStyle(palette.panelAccent)
                                         .frame(width: 11)
 
                                     Text(account.displayName)
                                         .font(LunarTypography.body())
-                                        .foregroundStyle(isSelected ? palette.textPrimary : palette.textSecondary)
+                                        .foregroundStyle(isSelected ? palette.panelTextPrimary : palette.panelTextSecondary)
                                         .lineLimit(1)
 
                                     if let plan = account.planType, !plan.isEmpty {
@@ -220,19 +217,20 @@ struct MenuBarPanelView: View {
 
                                     Spacer()
 
-                                    Text(LunarFormatting.percentString(account.fiveHourRemainingPercent))
+                                    let accountHeadline = account.headlineWindow?.window
+                                    Text(LunarFormatting.percentString(accountHeadline?.remainingPercent))
                                         .font(LunarTypography.metricDigit(size: 11, weight: .semibold))
                                         .foregroundStyle(
                                             palette.quotaValueTextColor(
-                                                remainingPercent: account.fiveHourRemainingPercent,
-                                                limitReached: account.primaryWindow?.limitReached == true
+                                                remainingPercent: accountHeadline?.remainingPercent,
+                                                limitReached: accountHeadline?.limitReached == true
                                             )
                                         )
                                 }
                                 .padding(.horizontal, 7)
                                 .padding(.vertical, 4.5)
                                 .background(
-                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
                                         .fill(isSelected ? palette.vibrancyPillFill : palette.vibrancySubtleFill)
                                 )
                             }
@@ -241,17 +239,23 @@ struct MenuBarPanelView: View {
                     }
                 }
 
-                VStack(spacing: 8) {
-                    quotaWindowRow(
-                        title: "5h Window",
-                        window: active.primaryWindow,
-                        palette: palette
-                    )
-                    quotaWindowRow(
-                        title: "7d Window",
-                        window: active.secondaryWindow,
-                        palette: palette
-                    )
+                let displayWindows = active.displayWindows
+                VStack(spacing: 9) {
+                    if displayWindows.isEmpty {
+                        quotaWindowRow(
+                            title: "Quota",
+                            window: nil,
+                            palette: palette
+                        )
+                    } else {
+                        ForEach(displayWindows) { entry in
+                            quotaWindowRow(
+                                title: entry.title,
+                                window: entry.window,
+                                palette: palette
+                            )
+                        }
+                    }
                 }
 
                 if let lastError = active.lastError, !lastError.isEmpty {
@@ -265,14 +269,14 @@ struct MenuBarPanelView: View {
                 HStack(spacing: 8) {
                     Text("No ChatGPT account connected")
                         .font(LunarTypography.body())
-                        .foregroundStyle(palette.textSecondary)
+                        .foregroundStyle(palette.panelTextSecondary)
                     Spacer()
                     Button("Connect") {
                         onOpenMainWindow(.upstreams)
                     }
                     .buttonStyle(.plain)
                     .font(LunarTypography.body())
-                    .foregroundStyle(palette.accentGoldText)
+                    .foregroundStyle(palette.panelAccent)
                 }
                 .padding(.vertical, 2)
             }
@@ -283,11 +287,11 @@ struct MenuBarPanelView: View {
         Text(plan.uppercased())
             .font(LunarTypography.microBadge())
             .tracking(0.5)
-            .foregroundStyle(palette.textSecondary)
+            .foregroundStyle(palette.panelTextSecondary)
             .padding(.horizontal, 5)
             .padding(.vertical, 1.5)
             .background(
-                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
                     .fill(palette.vibrancySubtleFill)
             )
     }
@@ -305,14 +309,14 @@ struct MenuBarPanelView: View {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text(title)
                     .font(LunarTypography.body())
-                    .foregroundStyle(palette.textSecondary)
+                    .foregroundStyle(palette.panelTextSecondary)
 
                 Spacer()
 
                 if let countdown {
                     Text("Resets \(countdown)")
                         .font(LunarTypography.caption())
-                        .foregroundStyle(palette.textTertiary)
+                        .foregroundStyle(palette.panelTextTertiary)
                         .monospacedDigit()
                 }
 
@@ -329,7 +333,11 @@ struct MenuBarPanelView: View {
 
             LunarSlimProgressBar(
                 fraction: remaining.map { $0 / 100.0 },
-                tint: palette.quotaColor(
+                fillColors: palette.quotaFillColors(
+                    remainingPercent: remaining,
+                    limitReached: limitReached
+                ),
+                trackColor: palette.quotaTrackColor(
                     remainingPercent: remaining,
                     limitReached: limitReached
                 )
@@ -345,7 +353,7 @@ struct MenuBarPanelView: View {
                 Text("REQUESTS")
                     .font(LunarTypography.eyebrow())
                     .tracking(1.1)
-                    .foregroundStyle(palette.textTertiary)
+                    .foregroundStyle(palette.panelTextTertiary)
 
                 Spacer()
 
@@ -353,28 +361,22 @@ struct MenuBarPanelView: View {
                     if !viewModel.inFlightRequests.isEmpty {
                         Text("\(viewModel.inFlightRequests.count) live")
                             .font(LunarTypography.metricDigit(size: 10.5, weight: .bold))
-                            .foregroundStyle(palette.accentGoldText)
+                            .foregroundStyle(palette.panelAccent)
                         Text("·")
                             .font(LunarTypography.caption())
-                            .foregroundStyle(palette.textTertiary)
+                            .foregroundStyle(palette.panelTextTertiary)
                     }
                     Text("\(viewModel.snapshot.todaySummary.requestCount) today")
                         .font(LunarTypography.metricDigit(size: 10.5, weight: .medium))
-                        .foregroundStyle(palette.textTertiary)
+                        .foregroundStyle(palette.panelTextTertiary)
                 }
             }
 
             if viewModel.inFlightRequests.isEmpty && viewModel.recentRequestsForPanel.isEmpty {
-                HStack(spacing: 6) {
-                    Text("No requests yet")
-                        .font(LunarTypography.body())
-                        .foregroundStyle(palette.textSecondary)
-                    Spacer()
-                    Text(viewModel.endpointDisplayString)
-                        .font(LunarTypography.metricDigit(size: 10.5, weight: .medium))
-                        .foregroundStyle(palette.textTertiary)
-                }
-                .padding(.vertical, 6)
+                Text("No requests yet")
+                    .font(LunarTypography.body())
+                    .foregroundStyle(palette.panelTextSecondary)
+                    .padding(.vertical, 4)
             } else {
                 VStack(spacing: 4) {
                     ForEach(viewModel.inFlightRequests) { active in
@@ -393,11 +395,11 @@ struct MenuBarPanelView: View {
         palette: LunarPalette
     ) -> some View {
         HStack(spacing: 7) {
-            LunarStatusDot(color: palette.accentGold, size: 6, isPulsing: true)
+            LunarStatusDot(color: palette.panelAccent, size: 6, isPulsing: true)
 
             Text(request.requestedModel ?? "unknown")
                 .font(LunarTypography.rowTitle())
-                .foregroundStyle(palette.textPrimary)
+                .foregroundStyle(palette.panelTextPrimary)
                 .lineLimit(1)
                 .truncationMode(.middle)
 
@@ -406,31 +408,31 @@ struct MenuBarPanelView: View {
             if request.transport == .websocket {
                 Text("WS")
                     .font(LunarTypography.microBadge())
-                    .foregroundStyle(palette.accentGoldText)
+                    .foregroundStyle(palette.panelAccent)
             }
 
             Spacer(minLength: 4)
 
             Text(LunarFormatting.elapsedSecondsString(since: request.startedAt, now: viewModel.panelNow))
                 .font(LunarTypography.metricDigit(size: 11, weight: .semibold))
-                .foregroundStyle(palette.accentGoldText)
+                .foregroundStyle(palette.panelAccent)
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
         .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(palette.vibrancySubtleFill)
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(palette.vibrancyActiveCardFill)
         )
     }
 
     private func upstreamMicroBadge(_ upstream: UpstreamType, palette: LunarPalette) -> some View {
         Text(LunarFormatting.upstreamShortLabel(upstream))
             .font(LunarTypography.microBadge())
-            .foregroundStyle(palette.textSecondary)
+            .foregroundStyle(palette.panelTextSecondary)
             .padding(.horizontal, 5)
             .padding(.vertical, 1)
             .background(
-                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
                     .fill(palette.vibrancyPillFill)
             )
     }
@@ -438,7 +440,7 @@ struct MenuBarPanelView: View {
     // MARK: - Section 4: Footer Actions
 
     private func footerRow(palette: LunarPalette) -> some View {
-        HStack(spacing: 2) {
+        HStack(spacing: 6) {
             Button {
                 onOpenMainWindow(.overview)
             } label: {
@@ -467,10 +469,11 @@ struct MenuBarPanelView: View {
         }
     }
 
-    private func panelDivider(palette: LunarPalette) -> some View {
+    private func panelDivider(palette: LunarPalette, inset: CGFloat = 0) -> some View {
         Rectangle()
             .fill(palette.vibrancyHairline)
             .frame(height: 0.5)
+            .padding(.horizontal, inset)
     }
 }
 
@@ -488,17 +491,17 @@ private struct RecentRequestPanelRow: View {
 
                 Text(displayModel)
                     .font(LunarTypography.rowTitle())
-                    .foregroundStyle(palette.textPrimary)
+                    .foregroundStyle(palette.panelTextPrimary)
                     .lineLimit(1)
                     .truncationMode(.middle)
 
                 Text(LunarFormatting.upstreamShortLabel(record.upstreamType))
                     .font(LunarTypography.microBadge())
-                    .foregroundStyle(palette.textSecondary)
+                    .foregroundStyle(palette.panelTextSecondary)
                     .padding(.horizontal, 5)
                     .padding(.vertical, 1)
                     .background(
-                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        RoundedRectangle(cornerRadius: 5, style: .continuous)
                             .fill(palette.vibrancyPillFill)
                     )
 
@@ -506,34 +509,34 @@ private struct RecentRequestPanelRow: View {
 
                 Text(statusLabel)
                     .font(LunarTypography.metricDigit(size: 10.5, weight: .semibold))
-                    .foregroundStyle(record.isSuccess ? palette.textTertiary : palette.danger)
+                    .foregroundStyle(record.isSuccess ? palette.panelTextTertiary : palette.danger)
             }
 
             HStack(spacing: 0) {
                 if !record.isSuccess, let errorSummary = record.errorSummary, !errorSummary.isEmpty {
                     Text(errorSummary)
                         .font(LunarTypography.caption())
-                        .foregroundStyle(palette.danger.opacity(0.88))
+                        .foregroundStyle(palette.danger.opacity(0.90))
                         .lineLimit(1)
                         .truncationMode(.tail)
                 } else {
                     Text(tokenSummary)
                         .font(LunarTypography.metricDigit(size: 10.5, weight: .medium))
-                        .foregroundStyle(palette.textSecondary)
+                        .foregroundStyle(palette.panelTextSecondary)
                         .lineLimit(1)
 
                     Spacer(minLength: 6)
 
-                    HStack(spacing: 8) {
+                    HStack(spacing: 6) {
                         Text("TTFT \(LunarFormatting.ttftString(record.ttftMs, isStreaming: record.isStreaming))")
                             .font(LunarTypography.metricDigit(size: 10.5, weight: .medium))
-                            .foregroundStyle(palette.textTertiary)
-                            .frame(minWidth: 68, alignment: .trailing)
+                            .foregroundStyle(palette.panelTextTertiary)
+                            .frame(minWidth: 62, alignment: .trailing)
 
                         Text(LunarFormatting.speedString(record.tokensPerSecond))
                             .font(LunarTypography.metricDigit(size: 10.5, weight: .semibold))
-                            .foregroundStyle(record.tokensPerSecond != nil ? palette.textSecondary : palette.textTertiary)
-                            .frame(minWidth: 58, alignment: .trailing)
+                            .foregroundStyle(record.tokensPerSecond != nil ? palette.panelTextSecondary : palette.panelTextTertiary)
+                            .frame(minWidth: 54, alignment: .trailing)
                     }
                 }
             }
@@ -579,6 +582,52 @@ private struct RecentRequestPanelRow: View {
     }
 }
 
+private struct GatewayEndpointPill: View {
+    let dotColor: Color
+    let isPulsing: Bool
+    let title: String
+    let isRunning: Bool
+    let justCopied: Bool
+    let helpText: String
+    let palette: LunarPalette
+    let action: () -> Void
+
+    @ViewState private var isHovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                LunarStatusDot(color: dotColor, size: 6, isPulsing: isPulsing)
+
+                Text(title)
+                    .font(isRunning ? LunarTypography.metricDigit(size: 11.5, weight: .semibold) : LunarTypography.rowTitle())
+                    .foregroundStyle(isRunning ? palette.panelTextPrimary : palette.panelTextSecondary)
+                    .lineLimit(1)
+
+                Image(systemName: justCopied ? "checkmark" : "doc.on.doc")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(justCopied ? palette.panelAccent : palette.panelTextTertiary)
+            }
+            .padding(.leading, 6)
+            .padding(.trailing, 8)
+            .padding(.vertical, 4)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(isHovering ? palette.vibrancyHoverFill : palette.vibrancySubtleFill)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            withAnimation(.easeOut(duration: 0.14)) {
+                isHovering = hovering
+            }
+        }
+        .help(helpText)
+        .accessibilityLabel("Copy Base URL")
+    }
+}
+
 private struct GatewayCapsuleToggle: View {
     let isOn: Bool
     let isDisabled: Bool
@@ -589,14 +638,14 @@ private struct GatewayCapsuleToggle: View {
         Button(action: action) {
             ZStack(alignment: isOn ? .trailing : .leading) {
                 Capsule(style: .circular)
-                    .fill(isOn ? palette.mint : palette.vibrancyTrack)
-                    .frame(width: 34, height: 19)
+                    .fill(isOn ? palette.panelToggleOn : palette.vibrancyTrack)
+                    .frame(width: 30, height: 17)
 
                 Circle()
                     .fill(palette.inkOnFilledAccent)
-                    .frame(width: 15, height: 15)
+                    .frame(width: 13, height: 13)
                     .padding(2)
-                    .shadow(color: palette.shadowTint, radius: 1.5, y: 0.5)
+                    .shadow(color: palette.shadowTint, radius: 1.2, y: 0.5)
             }
             .animation(.spring(response: 0.22, dampingFraction: 0.82), value: isOn)
         }

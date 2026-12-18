@@ -160,9 +160,7 @@ struct RelayLiveConfigAndToolsIntegrationTests {
             BailianAccountConfig(
                 id: "bl-1",
                 displayName: "Bailian CN",
-                region: .domestic,
-                customOpenAIBaseURL: bailianStub.baseURL.appendingPathComponent("v1"),
-                customAnthropicBaseURL: bailianStub.baseURL.appendingPathComponent("apps/anthropic"),
+                baseURL: bailianStub.baseURL,
                 isEnabled: true
             )
         ]
@@ -273,7 +271,7 @@ struct RelayLiveConfigAndToolsIntegrationTests {
         }
 
         let bailianStub = StubHTTPServer { req, writer in
-            if req.uri == "/v1/models" {
+            if req.uri == "/compatible-mode/v1/models" {
                 let auth = req.headers.first { $0.0.lowercased() == "authorization" }?.1
                 if auth == "Bearer sk-bailian-good" || auth == "Bearer sk-bailian-half" {
                     let body = #"{"object":"list","data":[{"id":"qwen3-coder-plus"}]}"#
@@ -341,16 +339,12 @@ struct RelayLiveConfigAndToolsIntegrationTests {
                 BailianAccountConfig(
                     id: "bl-good",
                     displayName: "Bailian Good",
-                    region: .domestic,
-                    customOpenAIBaseURL: bailianStub.baseURL.appendingPathComponent("v1"),
-                    customAnthropicBaseURL: bailianStub.baseURL.appendingPathComponent("apps/anthropic")
+                    baseURL: bailianStub.baseURL
                 ),
                 BailianAccountConfig(
                     id: "bl-half",
                     displayName: "Bailian Half",
-                    region: .domestic,
-                    customOpenAIBaseURL: bailianStub.baseURL.appendingPathComponent("v1"),
-                    customAnthropicBaseURL: bailianStub.baseURL.appendingPathComponent("apps/anthropic")
+                    baseURL: bailianStub.baseURL
                 ),
             ],
             chatGPTAccounts: [

@@ -474,14 +474,14 @@ enum DemoSnapshotFactory {
                 BailianAccountConfig(
                     id: "bailian-cn",
                     displayName: "Bailian CN Coding",
-                    region: .domestic,
+                    baseURL: BailianRegionPreset.domestic.baseURL,
                     isEnabled: true,
                     models: ["qwen3-coder-plus", "glm-4.7"]
                 ),
                 BailianAccountConfig(
                     id: "bailian-intl",
                     displayName: "Bailian Intl",
-                    region: .international,
+                    baseURL: BailianRegionPreset.international.baseURL,
                     isEnabled: false,
                     models: ["qwen3-coder-plus"]
                 ),

@@ -1367,6 +1367,192 @@ struct RelayChatGPTIntegrationTests {
             throw error
         }
     }
+
+    @Test("Prolite single 7d window maps to sevenDay (not fiveHour), ignores zero-minute header placeholders, and clears stale secondary window on usage API refresh")
+    func proliteSingleSevenDayWindowAndZeroDurationPlaceholder() async throws {
+        let clock = ManualClock(initialDate: Date(timeIntervalSince1970: 1_760_600_000))
+        let usageMode = LockedStringBox()
+        usageMode.set("two_windows")
+
+        let stub = StubHTTPServer { req, writer in
+            if req.uri == "/backend-api/wham/usage" {
+                if usageMode.value == "two_windows" {
+                    let body = """
+                    {
+                      "plan_type": "pro",
+                      "email": "prolite@example.com",
+                      "rate_limit": {
+                        "limit_reached": false,
+                        "primary_window": {
+                          "used_percent": 15,
+                          "limit_window_seconds": 18000,
+                          "reset_after_seconds": 7200
+                        },
+                        "secondary_window": {
+                          "used_percent": 30,
+                          "limit_window_seconds": 604800,
+                          "reset_after_seconds": 250000
+                        }
+                      }
+                    }
+                    """
+                    try await writer.send(
+                        status: .ok,
+                        headers: [("Content-Type", "application/json")],
+                        body: Data(body.utf8)
+                    )
+                    return
+                }
+
+                let body = """
+                {
+                  "plan_type": "prolite",
+                  "email": "prolite@example.com",
+                  "rate_limit": {
+                    "limit_reached": false,
+                    "primary_window": {
+                      "used_percent": 2,
+                      "limit_window_seconds": 604800,
+                      "reset_after_seconds": 341897
+                    },
+                    "secondary_window": null
+                  }
+                }
+                """
+                try await writer.send(
+                    status: .ok,
+                    headers: [("Content-Type", "application/json")],
+                    body: Data(body.utf8)
+                )
+                return
+            }
+
+            // Codex responses endpoint returning 7d primary + 0-minute secondary placeholder headers
+            try await writer.send(
+                status: .ok,
+                headers: [
+                    ("Content-Type", "application/json"),
+                    ("x-codex-plan-type", "prolite"),
+                    ("x-codex-primary-used-percent", "3"),
+                    ("x-codex-primary-window-minutes", "10080"),
+                    ("x-codex-primary-reset-after-seconds", "340000"),
+                    ("x-codex-secondary-used-percent", "0"),
+                    ("x-codex-secondary-window-minutes", "0"),
+                    ("x-codex-secondary-reset-after-seconds", "0"),
+                ],
+                body: Data("""
+                {"id":"resp_prolite","object":"response","model":"gpt-5.3-codex","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}],"usage":{"input_tokens":10,"output_tokens":5}}
+                """.utf8)
+            )
+        }
+        try await stub.start()
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("relaybar-prolite-quota-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let codexBase = stub.baseURL.appendingPathComponent("backend-api/codex")
+        let account = ChatGPTAccountConfig(
+            id: "cg-prolite",
+            displayName: "Prolite",
+            email: "prolite@example.com",
+            planType: "prolite",
+            baseURL: codexBase
+        )
+        let credentials = RelayCredentials(
+            chatGPTTokens: [
+                "cg-prolite": ChatGPTOAuthCredential(
+                    accessToken: "token_prolite",
+                    refreshToken: "refresh_prolite",
+                    accountID: "acct-prolite",
+                    expiresAt: clock.now.addingTimeInterval(3600)
+                )
+            ]
+        )
+
+        let config = RelayGatewayConfig(
+            persisted: RelayPersistedConfig(
+                host: "127.0.0.1",
+                port: 0,
+                chatGPTAccounts: [account],
+                primaryAccountIDs: [.chatGPT: "cg-prolite"],
+                routingRules: [
+                    ModelRoutingRule(pattern: "gpt-5*", upstreamType: .chatGPT)
+                ]
+            ),
+            credentials: credentials,
+            chatGPTQuotaPollInterval: 3600,
+            dataDirectory: tempDir
+        )
+
+        let directConfig = URLSessionConfiguration.ephemeral
+        directConfig.connectionProxyDictionary = [:]
+        let gateway = RelayGateway(config: config, clock: clock, urlSessionConfiguration: directConfig)
+        let client = URLSession(configuration: directConfig)
+
+        do {
+            let address = try await gateway.start()
+
+            // 1. Seed a 2-window snapshot first, then switch usage API to single-window prolite.
+            await gateway.refreshChatGPTQuotas(accountID: "cg-prolite")
+            let initial = try #require(await gateway.chatGPTQuotaSnapshots().first { $0.accountID == "cg-prolite" })
+            #expect(initial.fiveHourRemainingPercent == 85.0)
+            #expect(initial.sevenDayRemainingPercent == 70.0)
+            #expect(initial.displayWindows.map(\.shortLabel) == ["5h", "7d"])
+
+            usageMode.set("prolite_single_7d")
+            await gateway.refreshChatGPTQuotas(accountID: "cg-prolite")
+
+            let afterUsage = try #require(await gateway.chatGPTQuotaSnapshots().first { $0.accountID == "cg-prolite" })
+            #expect(afterUsage.planType == "prolite")
+            #expect(afterUsage.primaryWindow?.windowMinutes == 10080)
+            #expect(afterUsage.primaryWindow?.durationLabel == "7d")
+            #expect(afterUsage.secondaryWindow == nil)
+            #expect(afterUsage.fiveHourRemainingPercent == nil)
+            #expect(afterUsage.sevenDayRemainingPercent == 98.0)
+            #expect(afterUsage.displayWindows.map(\.title) == ["7d Window"])
+            #expect(afterUsage.headlineWindow?.shortLabel == "7d")
+            #expect(afterUsage.headlineWindow?.window.remainingPercent == 98.0)
+
+            // 2. Proxy a Codex request whose response headers carry x-codex-secondary-window-minutes: 0.
+            var req = URLRequest(url: address.baseURL.appendingPathComponent("v1/responses"))
+            req.httpMethod = "POST"
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = Data(#"{"model":"gpt-5.3-codex","stream":false,"input":"hi"}"#.utf8)
+            let (_, resp) = try await client.data(for: req)
+            #expect((resp as? HTTPURLResponse)?.statusCode == 200)
+
+            let afterHeaders = try #require(await gateway.chatGPTQuotaSnapshots().first { $0.accountID == "cg-prolite" })
+            #expect(afterHeaders.primaryWindow?.windowMinutes == 10080)
+            #expect(afterHeaders.secondaryWindow == nil)
+            #expect(afterHeaders.fiveHourRemainingPercent == nil)
+            #expect(afterHeaders.sevenDayRemainingPercent == 97.0)
+            #expect(afterHeaders.displayWindows.map(\.shortLabel) == ["7d"])
+
+            // 3. Even if a 2-window snapshot was present, an explicit 0-minute secondary header clears it.
+            usageMode.set("two_windows")
+            await gateway.refreshChatGPTQuotas(accountID: "cg-prolite")
+            let reseeded = try #require(await gateway.chatGPTQuotaSnapshots().first { $0.accountID == "cg-prolite" })
+            #expect(reseeded.secondaryWindow != nil)
+
+            let (_, resp2) = try await client.data(for: req)
+            #expect((resp2 as? HTTPURLResponse)?.statusCode == 200)
+            let clearedByHeader = try #require(await gateway.chatGPTQuotaSnapshots().first { $0.accountID == "cg-prolite" })
+            #expect(clearedByHeader.secondaryWindow == nil)
+            #expect(clearedByHeader.fiveHourRemainingPercent == nil)
+            #expect(clearedByHeader.sevenDayRemainingPercent == 97.0)
+
+            client.invalidateAndCancel()
+            try await gateway.stop()
+            try await stub.stop()
+        } catch {
+            client.invalidateAndCancel()
+            try? await gateway.stop()
+            try? await stub.stop()
+            throw error
+        }
+    }
 }
 
 private final class LockedFlagBox: @unchecked Sendable {

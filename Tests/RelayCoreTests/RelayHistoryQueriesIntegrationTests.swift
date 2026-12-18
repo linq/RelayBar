@@ -217,9 +217,7 @@ struct RelayHistoryQueriesIntegrationTests {
                 BailianAccountConfig(
                     id: "bl-1",
                     displayName: "Bailian CN",
-                    region: .domestic,
-                    customOpenAIBaseURL: stub.baseURL,
-                    customAnthropicBaseURL: stub.baseURL
+                    baseURL: stub.baseURL
                 ),
             ],
             chatGPTAccounts: [

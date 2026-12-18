@@ -858,19 +858,16 @@ struct ProvidersRoutingPageView: View {
             parts.append(plan)
         }
         if let quota = viewModel.chatGPTQuotas.first(where: { $0.accountID == account.id }),
-           let rem = quota.fiveHourRemainingPercent
+           let headline = quota.headlineWindow,
+           let rem = headline.window.remainingPercent
         {
-            parts.append("5h \(Int(rem.rounded()))%")
+            parts.append("\(headline.shortLabel) \(Int(rem.rounded()))%")
         }
         return parts.isEmpty ? compactURLHost(account.baseURL) : parts.joined(separator: " · ")
     }
 
     private func bailianSubtitle(_ account: BailianAccountConfig) -> String {
-        let preset = account.region == .domestic ? "CN Preset" : "Intl Preset"
-        if account.customOpenAIBaseURL != nil || account.customAnthropicBaseURL != nil {
-            return "\(preset) · Custom URL"
-        }
-        return "\(preset) · \(compactURLHost(account.effectiveOpenAIBaseURL))"
+        compactURLHost(account.baseURL)
     }
 
     private func compactURLHost(_ url: URL) -> String {
@@ -904,9 +901,6 @@ private struct AccountEditorSheet: View {
     @ViewState private var apiKey: String = ""
     @ViewState private var revealKey: Bool = false
     @ViewState private var baseURLText: String = ""
-    @ViewState private var bailianRegion: BailianRegionPreset = .domestic
-    @ViewState private var bailianCustomOpenAI: String = ""
-    @ViewState private var bailianCustomAnthropic: String = ""
     @ViewState private var modelsText: String = ""
     @ViewState private var isEnabled: Bool = true
     @ViewState private var proxyDraft: ProxyOverrideDraft = .inherit
@@ -975,40 +969,10 @@ private struct AccountEditorSheet: View {
                         }
 
                     case .addBailian, .editBailian:
-                        labeledField("Region Preset", palette: palette) {
-                            HStack(spacing: 4) {
-                                ForEach(BailianRegionPreset.allCases, id: \.self) { preset in
-                                    let active = bailianRegion == preset
-                                    Button {
-                                        bailianRegion = preset
-                                    } label: {
-                                        Text(preset == .domestic ? "Domestic (CN)" : "International")
-                                            .font(LunarTypography.body())
-                                            .foregroundStyle(active ? palette.inkOnGold : palette.textSecondary)
-                                            .padding(.horizontal, 12)
-                                            .frame(height: 26)
-                                            .background(
-                                                Capsule(style: .circular)
-                                                    .fill(active ? LunarColors.lunarYellow : palette.pillBackground)
-                                            )
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                                Spacer()
-                            }
-                        }
-
-                        labeledField("Custom OpenAI Base URL (Optional)", palette: palette) {
-                            TextField(bailianRegion.openAIBaseURL.absoluteString, text: $bailianCustomOpenAI)
+                        labeledField("Base URL", palette: palette) {
+                            TextField(BailianAccountConfig.defaultBaseURL.absoluteString, text: $baseURLText)
                                 .textFieldStyle(.plain)
-                                .font(.system(size: 11, design: .monospaced))
-                                .lunarFieldChrome(palette: palette)
-                        }
-
-                        labeledField("Custom Anthropic Base URL (Optional)", palette: palette) {
-                            TextField(bailianRegion.anthropicBaseURL.absoluteString, text: $bailianCustomAnthropic)
-                                .textFieldStyle(.plain)
-                                .font(.system(size: 11, design: .monospaced))
+                                .font(.system(size: 11.5, design: .monospaced))
                                 .lunarFieldChrome(palette: palette)
                         }
 
@@ -1038,7 +1002,7 @@ private struct AccountEditorSheet: View {
                     }
 
                     labeledField("Models (comma-separated, optional)", palette: palette) {
-                        TextField("gpt-4.1, o4-mini", text: $modelsText)
+                        TextField(modelsPlaceholder, text: $modelsText)
                             .textFieldStyle(.plain)
                             .font(.system(size: 11.5, design: .monospaced))
                             .lunarFieldChrome(palette: palette)
@@ -1137,12 +1101,20 @@ private struct AccountEditorSheet: View {
         }
     }
 
+    private var modelsPlaceholder: String {
+        switch context {
+        case .addOpenAI, .editOpenAI: return "e.g. gpt-4.1, o4-mini"
+        case .addBailian, .editBailian: return "e.g. qwen3-coder-plus, qwen3-max"
+        case .editChatGPT: return "e.g. gpt-5.3-codex"
+        }
+    }
+
     private func populateFields() {
         switch context {
         case .addOpenAI:
             displayName = ""
             baseURLText = "https://api.openai.com"
-            modelsText = "gpt-4.1, o4-mini"
+            modelsText = ""
             isEnabled = true
             proxyDraft = .inherit
         case .editOpenAI(let acct):
@@ -1153,17 +1125,13 @@ private struct AccountEditorSheet: View {
             proxyDraft = ProxyOverrideDraft(mode: acct.proxyOverride)
         case .addBailian:
             displayName = ""
-            bailianRegion = .domestic
-            bailianCustomOpenAI = ""
-            bailianCustomAnthropic = ""
-            modelsText = "qwen3-coder-plus"
+            baseURLText = BailianAccountConfig.defaultBaseURL.absoluteString
+            modelsText = ""
             isEnabled = true
             proxyDraft = .inherit
         case .editBailian(let acct):
             displayName = acct.displayName
-            bailianRegion = acct.region
-            bailianCustomOpenAI = acct.customOpenAIBaseURL?.absoluteString ?? ""
-            bailianCustomAnthropic = acct.customAnthropicBaseURL?.absoluteString ?? ""
+            baseURLText = acct.baseURL.absoluteString
             modelsText = acct.models.joined(separator: ", ")
             isEnabled = acct.isEnabled
             proxyDraft = ProxyOverrideDraft(mode: acct.proxyOverride)
@@ -1233,24 +1201,11 @@ private struct AccountEditorSheet: View {
                 return nil
             }()
             let id = existingID ?? "bailian-\(UUID().uuidString.prefix(8).lowercased())"
-            let openAIURL: URL?
-            let trimmedOA = bailianCustomOpenAI.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmedOA.isEmpty {
-                openAIURL = nil
-            } else if let parsed = URL(string: trimmedOA), parsed.scheme?.hasPrefix("http") == true {
-                openAIURL = parsed
-            } else {
-                return .failure("Custom OpenAI Base URL must be a valid http(s) URL")
-            }
-
-            let anthropicURL: URL?
-            let trimmedAnth = bailianCustomAnthropic.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmedAnth.isEmpty {
-                anthropicURL = nil
-            } else if let parsed = URL(string: trimmedAnth), parsed.scheme?.hasPrefix("http") == true {
-                anthropicURL = parsed
-            } else {
-                return .failure("Custom Anthropic Base URL must be a valid http(s) URL")
+            let rawURL = baseURLText.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let url = URL(string: rawURL.isEmpty ? BailianAccountConfig.defaultBaseURL.absoluteString : rawURL),
+                  url.scheme?.hasPrefix("http") == true
+            else {
+                return .failure("Base URL must be a valid http(s) URL")
             }
 
             let effectiveKey: String = {
@@ -1265,9 +1220,7 @@ private struct AccountEditorSheet: View {
             let account = BailianAccountConfig(
                 id: id,
                 displayName: name.isEmpty ? id : name,
-                region: bailianRegion,
-                customOpenAIBaseURL: openAIURL,
-                customAnthropicBaseURL: anthropicURL,
+                baseURL: url,
                 isEnabled: isEnabled,
                 models: models,
                 proxyOverride: proxyModeResult

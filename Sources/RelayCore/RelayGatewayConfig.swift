@@ -16,22 +16,21 @@ public enum BailianRegionPreset: String, Sendable, Equatable, Hashable, Codable,
     case domestic
     case international
 
-    public var openAIBaseURL: URL {
+    public var baseURL: URL {
         switch self {
         case .domestic:
-            URL(string: "https://coding.dashscope.aliyuncs.com/v1")!
+            URL(string: "https://dashscope.aliyuncs.com")!
         case .international:
-            URL(string: "https://coding-intl.dashscope.aliyuncs.com/v1")!
+            URL(string: "https://dashscope-intl.aliyuncs.com")!
         }
     }
 
+    public var openAIBaseURL: URL {
+        BailianAccountConfig.derivedOpenAIBaseURL(from: baseURL)
+    }
+
     public var anthropicBaseURL: URL {
-        switch self {
-        case .domestic:
-            URL(string: "https://coding.dashscope.aliyuncs.com/apps/anthropic")!
-        case .international:
-            URL(string: "https://coding-intl.dashscope.aliyuncs.com/apps/anthropic")!
-        }
+        BailianAccountConfig.derivedAnthropicBaseURL(from: baseURL)
     }
 }
 
@@ -61,11 +60,13 @@ public struct OpenAIAccountConfig: Sendable, Equatable, Codable, Identifiable {
 }
 
 public struct BailianAccountConfig: Sendable, Equatable, Codable, Identifiable {
+    public static let defaultBaseURL = BailianRegionPreset.domestic.baseURL
+    public static let openAIPathSuffix = "/compatible-mode/v1"
+    public static let anthropicPathSuffix = "/apps/anthropic"
+
     public var id: String
     public var displayName: String
-    public var region: BailianRegionPreset
-    public var customOpenAIBaseURL: URL?
-    public var customAnthropicBaseURL: URL?
+    public var baseURL: URL
     public var isEnabled: Bool
     public var models: [String]
     public var proxyOverride: UpstreamProxyMode?
@@ -73,29 +74,115 @@ public struct BailianAccountConfig: Sendable, Equatable, Codable, Identifiable {
     public init(
         id: String,
         displayName: String = "",
-        region: BailianRegionPreset = .domestic,
-        customOpenAIBaseURL: URL? = nil,
-        customAnthropicBaseURL: URL? = nil,
+        baseURL: URL = BailianAccountConfig.defaultBaseURL,
         isEnabled: Bool = true,
         models: [String] = [],
         proxyOverride: UpstreamProxyMode? = nil
     ) {
         self.id = id
         self.displayName = displayName.isEmpty ? id : displayName
-        self.region = region
-        self.customOpenAIBaseURL = customOpenAIBaseURL
-        self.customAnthropicBaseURL = customAnthropicBaseURL
+        self.baseURL = baseURL
         self.isEnabled = isEnabled
         self.models = models
         self.proxyOverride = proxyOverride
     }
 
     public var effectiveOpenAIBaseURL: URL {
-        customOpenAIBaseURL ?? region.openAIBaseURL
+        Self.derivedOpenAIBaseURL(from: baseURL)
     }
 
     public var effectiveAnthropicBaseURL: URL {
-        customAnthropicBaseURL ?? region.anthropicBaseURL
+        Self.derivedAnthropicBaseURL(from: baseURL)
+    }
+
+    public static func derivedOpenAIBaseURL(from baseURL: URL) -> URL {
+        appendSuffix(openAIPathSuffix, to: baseURL)
+    }
+
+    public static func derivedAnthropicBaseURL(from baseURL: URL) -> URL {
+        appendSuffix(anthropicPathSuffix, to: baseURL)
+    }
+
+    private static func appendSuffix(_ suffix: String, to baseURL: URL) -> URL {
+        var baseString = baseURL.absoluteString
+        while baseString.hasSuffix("/") {
+            baseString.removeLast()
+        }
+        if baseString.hasSuffix(suffix) {
+            return URL(string: baseString) ?? baseURL
+        }
+        return URL(string: baseString + suffix) ?? baseURL
+    }
+
+    private static func stripKnownSuffix(from url: URL, suffixes: [String]) -> URL {
+        var raw = url.absoluteString
+        while raw.hasSuffix("/") {
+            raw.removeLast()
+        }
+        for suffix in suffixes where raw.hasSuffix(suffix) {
+            raw.removeLast(suffix.count)
+            break
+        }
+        return URL(string: raw) ?? url
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case displayName
+        case baseURL
+        case isEnabled
+        case models
+        case proxyOverride
+    }
+
+    private enum LegacyCodingKeys: String, CodingKey {
+        case region
+        case customOpenAIBaseURL
+        case customAnthropicBaseURL
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let id = try container.decode(String.self, forKey: .id)
+        let displayName = try container.decodeIfPresent(String.self, forKey: .displayName) ?? id
+        let isEnabled = try container.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? true
+        let models = try container.decodeIfPresent([String].self, forKey: .models) ?? []
+        let proxyOverride = try container.decodeIfPresent(UpstreamProxyMode.self, forKey: .proxyOverride)
+
+        let resolvedBaseURL: URL
+        if let decodedBaseURL = try container.decodeIfPresent(URL.self, forKey: .baseURL) {
+            resolvedBaseURL = decodedBaseURL
+        } else {
+            let legacy = try decoder.container(keyedBy: LegacyCodingKeys.self)
+            if let customAnthropic = try legacy.decodeIfPresent(URL.self, forKey: .customAnthropicBaseURL) {
+                resolvedBaseURL = Self.stripKnownSuffix(from: customAnthropic, suffixes: [Self.anthropicPathSuffix])
+            } else if let customOpenAI = try legacy.decodeIfPresent(URL.self, forKey: .customOpenAIBaseURL) {
+                resolvedBaseURL = Self.stripKnownSuffix(from: customOpenAI, suffixes: [Self.openAIPathSuffix, "/v1"])
+            } else if let region = try legacy.decodeIfPresent(BailianRegionPreset.self, forKey: .region) {
+                resolvedBaseURL = region.baseURL
+            } else {
+                resolvedBaseURL = Self.defaultBaseURL
+            }
+        }
+
+        self.init(
+            id: id,
+            displayName: displayName,
+            baseURL: resolvedBaseURL,
+            isEnabled: isEnabled,
+            models: models,
+            proxyOverride: proxyOverride
+        )
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(displayName, forKey: .displayName)
+        try container.encode(baseURL, forKey: .baseURL)
+        try container.encode(isEnabled, forKey: .isEnabled)
+        try container.encode(models, forKey: .models)
+        try container.encodeIfPresent(proxyOverride, forKey: .proxyOverride)
     }
 }
 

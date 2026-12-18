@@ -48,6 +48,53 @@ public struct ChatGPTQuotaWindow: Sendable, Codable, Equatable {
         self.resetAfterSeconds = resetAfterSeconds
         self.limitReached = limitReached
     }
+
+    public var isValidWindow: Bool {
+        windowMinutes.map { $0 > 0 } ?? true
+    }
+
+    public var durationLabel: String? {
+        guard let minutes = windowMinutes, minutes > 0 else {
+            return nil
+        }
+        if minutes >= 1440, minutes % 1440 == 0 {
+            let days = minutes / 1440
+            return days == 1 ? "24h" : "\(days)d"
+        }
+        if minutes >= 60, minutes % 60 == 0 {
+            return "\(minutes / 60)h"
+        }
+        if minutes > 1440 {
+            let days = minutes / 1440
+            let remHours = (minutes % 1440) / 60
+            return remHours > 0 ? "\(days)d \(remHours)h" : "\(days)d"
+        }
+        if minutes > 60 {
+            let hours = minutes / 60
+            let remMinutes = minutes % 60
+            return "\(hours)h \(remMinutes)m"
+        }
+        return "\(minutes)m"
+    }
+}
+
+public struct ChatGPTQuotaWindowEntry: Sendable, Equatable, Identifiable {
+    public let id: String
+    public let shortLabel: String
+    public let title: String
+    public let window: ChatGPTQuotaWindow
+
+    public init(
+        id: String,
+        shortLabel: String,
+        title: String? = nil,
+        window: ChatGPTQuotaWindow
+    ) {
+        self.id = id
+        self.shortLabel = shortLabel
+        self.title = title ?? "\(shortLabel) Window"
+        self.window = window
+    }
 }
 
 public struct ChatGPTAccountQuotaSnapshot: Sendable, Codable, Equatable, Identifiable {
@@ -100,18 +147,63 @@ public struct ChatGPTAccountQuotaSnapshot: Sendable, Codable, Equatable, Identif
         self.lastError = lastError
     }
 
+    public var displayWindows: [ChatGPTQuotaWindowEntry] {
+        var entries: [ChatGPTQuotaWindowEntry] = []
+        if let primaryWindow, primaryWindow.isValidWindow {
+            let short = primaryWindow.durationLabel ?? "5h"
+            entries.append(ChatGPTQuotaWindowEntry(id: "primary", shortLabel: short, window: primaryWindow))
+        }
+        if let secondaryWindow, secondaryWindow.isValidWindow {
+            let short = secondaryWindow.durationLabel ?? "7d"
+            entries.append(ChatGPTQuotaWindowEntry(id: "secondary", shortLabel: short, window: secondaryWindow))
+        }
+        return entries
+    }
+
+    public var headlineWindow: ChatGPTQuotaWindowEntry? {
+        displayWindows.first
+    }
+
+    public var secondaryDisplayWindow: ChatGPTQuotaWindowEntry? {
+        displayWindows.count > 1 ? displayWindows[1] : nil
+    }
+
+    public var fiveHourWindow: ChatGPTQuotaWindow? {
+        let validWindows = [primaryWindow, secondaryWindow].compactMap { $0 }.filter(\.isValidWindow)
+        if let matched = validWindows.first(where: { $0.windowMinutes == 300 }) {
+            return matched
+        }
+        if let primaryWindow, primaryWindow.isValidWindow, primaryWindow.windowMinutes == nil {
+            return primaryWindow
+        }
+        return nil
+    }
+
+    public var sevenDayWindow: ChatGPTQuotaWindow? {
+        let validWindows = [secondaryWindow, primaryWindow].compactMap { $0 }.filter(\.isValidWindow)
+        if let matched = validWindows.first(where: { $0.windowMinutes == 10080 }) {
+            return matched
+        }
+        if let secondaryWindow, secondaryWindow.isValidWindow, secondaryWindow.windowMinutes == nil {
+            return secondaryWindow
+        }
+        return nil
+    }
+
     public var fiveHourRemainingPercent: Double? {
-        primaryWindow?.remainingPercent
+        fiveHourWindow?.remainingPercent
     }
 
     public var sevenDayRemainingPercent: Double? {
-        secondaryWindow?.remainingPercent
+        sevenDayWindow?.remainingPercent
     }
 }
 
 struct ChatGPTQuotaUpdate: Sendable, Equatable {
     var primaryWindow: ChatGPTQuotaWindow?
     var secondaryWindow: ChatGPTQuotaWindow?
+    var clearsPrimaryWindow: Bool = false
+    var clearsSecondaryWindow: Bool = false
     var planType: String?
     var email: String?
 
@@ -177,7 +269,12 @@ final class ChatGPTQuotaRegistry: @unchecked Sendable {
         refreshedAt: Date,
         markActive: Bool = false
     ) {
-        guard update.hasAnyWindowData || update.planType != nil || update.email != nil else {
+        guard update.hasAnyWindowData
+            || update.clearsPrimaryWindow
+            || update.clearsSecondaryWindow
+            || update.planType != nil
+            || update.email != nil
+        else {
             if markActive {
                 markAccountActive(accountID)
             }
@@ -186,11 +283,20 @@ final class ChatGPTQuotaRegistry: @unchecked Sendable {
 
         let onChange = state.withLock { state -> (@Sendable () -> Void)? in
             var entry = state.entries[accountID] ?? StoredQuota()
-            if let primary = update.primaryWindow {
-                entry.primaryWindow = primary
-            }
-            if let secondary = update.secondaryWindow {
-                entry.secondaryWindow = secondary
+            if source == .usageAPI && update.hasAnyWindowData {
+                entry.primaryWindow = update.primaryWindow
+                entry.secondaryWindow = update.secondaryWindow
+            } else {
+                if let primary = update.primaryWindow {
+                    entry.primaryWindow = primary
+                } else if update.clearsPrimaryWindow {
+                    entry.primaryWindow = nil
+                }
+                if let secondary = update.secondaryWindow {
+                    entry.secondaryWindow = secondary
+                } else if update.clearsSecondaryWindow {
+                    entry.secondaryWindow = nil
+                }
             }
             if let planType = update.planType, !planType.isEmpty {
                 entry.planType = planType

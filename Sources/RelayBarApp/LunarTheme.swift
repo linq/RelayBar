@@ -20,6 +20,13 @@ enum LunarColors {
     static let alertRedDark = Color(red: 0.976, green: 0.416, blue: 0.435)
     static let softGray = Color(red: 0.933, green: 0.937, blue: 0.953)
 
+    // Lunar QuickActions menu bar palette (from Lunar/Views/Colors.swift)
+    static let panelBlackMauve = Color(red: 0.112, green: 0.110, blue: 0.120)
+    static let warmWhite = Color(red: 0.950, green: 0.906, blue: 0.883)
+    static let warmBlack = Color(red: 0.180, green: 0.162, blue: 0.153)
+    static let peach = Color(red: 1.000, green: 0.782, blue: 0.580)
+    static let lightGold = Color(red: 0.940, green: 0.819, blue: 0.677)
+
     // Light-mode canvas support colors
     static let lightCanvas = Color(red: 1.0, green: 1.0, blue: 1.0)
     static let lightInsetFill = Color(red: 0.957, green: 0.957, blue: 0.969)
@@ -61,17 +68,17 @@ enum LunarColors {
     static let verificationDarkBarNSColor = NSColor(red: 0.12, green: 0.11, blue: 0.14, alpha: 1.0)
     static let verificationLightBarNSColor = NSColor(red: 0.93, green: 0.94, blue: 0.96, alpha: 1.0)
     static let verificationWallpaperDark: [Color] = [
-        Color(red: 0.12, green: 0.10, blue: 0.18),
-        Color(red: 0.24, green: 0.16, blue: 0.23),
-        Color(red: 0.11, green: 0.13, blue: 0.20),
+        Color(red: 0.14, green: 0.12, blue: 0.24),
+        Color(red: 0.36, green: 0.20, blue: 0.28),
+        Color(red: 0.12, green: 0.22, blue: 0.30),
     ]
     static let verificationWallpaperLight: [Color] = [
-        Color(red: 0.85, green: 0.88, blue: 0.96),
-        Color(red: 0.96, green: 0.88, blue: 0.84),
-        Color(red: 0.82, green: 0.90, blue: 0.93),
+        Color(red: 0.72, green: 0.79, blue: 0.94),
+        Color(red: 0.95, green: 0.82, blue: 0.76),
+        Color(red: 0.72, green: 0.86, blue: 0.88),
     ]
-    static let verificationDarkPanelSurface = Color(red: 0.15, green: 0.14, blue: 0.16).opacity(0.84)
-    static let verificationLightPanelSurface = Color.white.opacity(0.80)
+    static let verificationHudBlurDark = Color(red: 0.14, green: 0.13, blue: 0.16).opacity(0.32)
+    static let verificationHudBlurLight = Color(red: 0.98, green: 0.98, blue: 0.98).opacity(0.38)
     #endif
 }
 
@@ -265,12 +272,12 @@ struct LunarPalette: Sendable {
         isDark ? LunarColors.verificationWallpaperDark : LunarColors.verificationWallpaperLight
     }
 
-    var verificationPanelFill: Color {
-        isDark ? LunarColors.verificationDarkPanelSurface : LunarColors.verificationLightPanelSurface
+    var verificationHudBackdrop: Color {
+        isDark ? LunarColors.verificationHudBlurDark : LunarColors.verificationHudBlurLight
     }
 
     var verificationPanelShadow: Color {
-        Color.black.opacity(isDark ? 0.45 : 0.18)
+        LunarColors.panelBlackMauve.opacity(isDark ? 0.50 : 0.20)
     }
     #endif
 
@@ -318,33 +325,71 @@ struct LunarPalette: Sendable {
         Color.black.opacity(isDark ? 0.22 : 0.08)
     }
 
-    // Floating vibrancy panel semantic tokens
+    // Floating vibrancy panel semantic tokens (aligned with Lunar QuickActionsMenuView)
+    var panelTintFill: Color {
+        isDark ? LunarColors.panelBlackMauve.opacity(0.18) : Color.white.opacity(0.10)
+    }
+
+    var panelHeaderTint: Color {
+        isDark ? LunarColors.warmWhite.opacity(0.035) : LunarColors.warmBlack.opacity(0.035)
+    }
+
+    var panelInnerHighlight: Color {
+        isDark ? LunarColors.warmWhite.opacity(0.08) : Color.clear
+    }
+
+    var panelToggleOn: Color {
+        isDark
+            ? LunarColors.mintGreen.opacity(0.88)
+            : Color(red: 0.27, green: 0.75, blue: 0.48).opacity(0.90)
+    }
+
+    var panelTextPrimary: Color {
+        isDark ? LunarColors.warmWhite.opacity(0.96) : LunarColors.warmBlack.opacity(0.92)
+    }
+
+    var panelTextSecondary: Color {
+        isDark ? LunarColors.warmWhite.opacity(0.66) : LunarColors.warmBlack.opacity(0.60)
+    }
+
+    var panelTextTertiary: Color {
+        isDark ? LunarColors.warmWhite.opacity(0.46) : LunarColors.warmBlack.opacity(0.42)
+    }
+
+    var panelAccent: Color {
+        isDark ? LunarColors.peach : LunarColors.warmGoldDark
+    }
+
     var vibrancyHairline: Color {
-        isDark ? Color.white.opacity(0.11) : LunarColors.mauve.opacity(0.11)
+        isDark ? LunarColors.warmWhite.opacity(0.06) : LunarColors.warmBlack.opacity(0.05)
     }
 
     var vibrancyTrack: Color {
-        isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.10)
+        isDark ? LunarColors.warmWhite.opacity(0.13) : LunarColors.warmBlack.opacity(0.10)
     }
 
     var vibrancyProgressFill: Color {
-        isDark ? LunarColors.lunarYellow : LunarColors.warmGoldDark
+        LunarColors.peach
     }
 
     var vibrancyHoverFill: Color {
-        isDark ? Color.white.opacity(0.09) : Color.black.opacity(0.06)
+        isDark ? LunarColors.peach.opacity(0.15) : LunarColors.warmBlack.opacity(0.09)
     }
 
     var vibrancySubtleFill: Color {
-        isDark ? Color.white.opacity(0.055) : Color.black.opacity(0.04)
+        isDark ? LunarColors.warmWhite.opacity(0.055) : LunarColors.warmBlack.opacity(0.05)
     }
 
     var vibrancyPillFill: Color {
-        isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.065)
+        isDark ? LunarColors.warmWhite.opacity(0.08) : LunarColors.warmBlack.opacity(0.065)
+    }
+
+    var vibrancyActiveCardFill: Color {
+        isDark ? LunarColors.peach.opacity(0.10) : LunarColors.peach.opacity(0.22)
     }
 
     var vibrancyDestructiveHoverFill: Color {
-        danger.opacity(isDark ? 0.16 : 0.11)
+        danger.opacity(isDark ? 0.18 : 0.12)
     }
 
     var vibrancyActiveGoldFill: Color {
@@ -368,7 +413,7 @@ struct LunarPalette: Sendable {
             return danger
         }
         guard let remainingPercent else {
-            return textTertiary
+            return panelTextTertiary
         }
         if remainingPercent <= 0.5 {
             return danger
@@ -379,12 +424,34 @@ struct LunarPalette: Sendable {
         return vibrancyProgressFill
     }
 
+    func quotaFillColors(remainingPercent: Double?, limitReached: Bool = false) -> [Color] {
+        if limitReached || (remainingPercent ?? 100) <= 0.5 {
+            return [danger.opacity(0.88), LunarColors.coralRed.opacity(0.88)]
+        }
+        if let remainingPercent, remainingPercent < 20.0 {
+            return [LunarColors.peach, LunarColors.coralRed.opacity(0.85)]
+        }
+        return isDark
+            ? [LunarColors.peach, LunarColors.lunarYellow]
+            : [LunarColors.peach, LunarColors.peach]
+    }
+
+    func quotaTrackColor(remainingPercent: Double?, limitReached: Bool = false) -> Color {
+        if limitReached || (remainingPercent ?? 100) <= 0.5 {
+            return danger.opacity(isDark ? 0.18 : 0.16)
+        }
+        if let remainingPercent, remainingPercent < 20.0 {
+            return LunarColors.coralRed.opacity(isDark ? 0.16 : 0.18)
+        }
+        return LunarColors.peach.opacity(isDark ? 0.15 : 0.38)
+    }
+
     func quotaValueTextColor(remainingPercent: Double?, limitReached: Bool = false) -> Color {
         if limitReached {
             return danger
         }
         guard let remainingPercent else {
-            return textTertiary
+            return panelTextTertiary
         }
         if remainingPercent <= 0.5 {
             return danger
@@ -392,7 +459,7 @@ struct LunarPalette: Sendable {
         if remainingPercent < 20.0 {
             return warning
         }
-        return textPrimary
+        return panelTextPrimary
     }
 }
 
@@ -635,31 +702,46 @@ struct LunarTrianglePointer: Shape {
 struct LunarSlimProgressBar: View {
     @Environment(\.colorScheme) private var colorScheme
     let fraction: Double?
-    let tint: Color
+    let fillColors: [Color]
+    let trackColor: Color?
 
-    init(fraction: Double?, tint: Color) {
+    init(fraction: Double?, tint: Color, trackColor: Color? = nil) {
         self.fraction = fraction
-        self.tint = tint
+        self.fillColors = [tint]
+        self.trackColor = trackColor
+    }
+
+    init(fraction: Double?, fillColors: [Color], trackColor: Color? = nil) {
+        self.fraction = fraction
+        self.fillColors = fillColors
+        self.trackColor = trackColor
     }
 
     var body: some View {
         let palette = LunarPalette(colorScheme: colorScheme)
         let clamped = fraction.map { min(1.0, max(0.0, $0)) } ?? 0.0
+        let resolvedTrack = trackColor ?? palette.vibrancyTrack
 
         GeometryReader { proxy in
             ZStack(alignment: .leading) {
                 Capsule(style: .circular)
-                    .fill(palette.vibrancyTrack)
+                    .fill(resolvedTrack)
 
                 if fraction != nil && clamped > 0 {
                     Capsule(style: .circular)
-                        .fill(tint)
-                        .frame(width: max(4, proxy.size.width * clamped))
+                        .fill(
+                            LinearGradient(
+                                colors: fillColors.count > 1 ? fillColors : [fillColors[0], fillColors[0]],
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            )
+                        )
+                        .frame(width: max(6, proxy.size.width * clamped))
                         .animation(.easeOut(duration: 0.2), value: clamped)
                 }
             }
         }
-        .frame(height: 4)
+        .frame(height: 6)
     }
 }
 
@@ -749,33 +831,35 @@ struct LunarVibrancyActionButtonStyle: ButtonStyle {
 
         var body: some View {
             configuration.label
-                .font(LunarTypography.body())
+                .font(.system(size: 10.5, weight: .semibold, design: .rounded))
                 .foregroundStyle(foregroundColor)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 5)
+                .padding(.horizontal, 8.5)
+                .padding(.vertical, 4.5)
                 .background(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .fill(backgroundColor)
                 )
-                .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 .onHover { hovering in
-                    isHovering = hovering
+                    withAnimation(.easeOut(duration: 0.14)) {
+                        isHovering = hovering
+                    }
                 }
                 .opacity(configuration.isPressed ? 0.78 : 1.0)
         }
 
         private var foregroundColor: Color {
             if isDestructive {
-                return isHovering ? palette.danger : palette.textSecondary
+                return isHovering ? palette.danger : palette.panelTextSecondary
             }
-            return isHovering ? palette.textPrimary : palette.textSecondary
+            return isHovering ? palette.panelTextPrimary : palette.panelTextSecondary
         }
 
         private var backgroundColor: Color {
-            guard isHovering || configuration.isPressed else {
-                return .clear
+            if isHovering || configuration.isPressed {
+                return isDestructive ? palette.vibrancyDestructiveHoverFill : palette.vibrancyHoverFill
             }
-            return isDestructive ? palette.vibrancyDestructiveHoverFill : palette.vibrancyHoverFill
+            return palette.vibrancySubtleFill
         }
     }
 }

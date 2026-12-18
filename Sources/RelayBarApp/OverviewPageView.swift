@@ -119,14 +119,14 @@ struct OverviewPageView: View {
 
     private func centerHeroStage(palette: LunarPalette) -> some View {
         let activeQuota = viewModel.activeChatGPTQuota
-        let primaryWindow = activeQuota?.primaryWindow
-        let secondaryWindow = activeQuota?.secondaryWindow
-        let remaining5h = primaryWindow?.remainingPercent
-        let limitReached = primaryWindow?.limitReached == true
+        let headlineEntry = activeQuota?.headlineWindow
+        let secondaryEntry = activeQuota?.secondaryDisplayWindow
+        let headlineRemaining = headlineEntry?.window.remainingPercent
+        let limitReached = headlineEntry?.window.limitReached == true
         let isStreaming = viewModel.statusIconState == .active
 
         let meterTone = palette.heroMeterTone(
-            remainingPercent: remaining5h,
+            remainingPercent: headlineRemaining,
             limitReached: limitReached
         )
 
@@ -150,24 +150,28 @@ struct OverviewPageView: View {
             ?? activeQuota?.email
             ?? "ChatGPT Unlinked"
 
-        let fiveHourPillText: String = {
-            let pct = LunarFormatting.percentString(remaining5h)
-            if let reset = LunarFormatting.resetCountdownString(for: primaryWindow, now: viewModel.panelNow) {
-                return "5H \(pct) · \(reset)"
+        let headlinePillText: String = {
+            let label = (headlineEntry?.shortLabel ?? "5h").uppercased()
+            let pct = LunarFormatting.percentString(headlineRemaining)
+            if let reset = LunarFormatting.resetCountdownString(for: headlineEntry?.window, now: viewModel.panelNow) {
+                return "\(label) \(pct) · \(reset)"
             }
-            return "5H \(pct)"
+            return "\(label) \(pct)"
         }()
 
-        let sevenDayPillText: String = {
-            let pct = LunarFormatting.percentString(secondaryWindow?.remainingPercent)
-            var parts = ["7D \(pct)"]
-            if let reset = LunarFormatting.resetCountdownString(for: secondaryWindow, now: viewModel.panelNow) {
-                parts.append(reset)
+        let secondaryPillText: String? = {
+            var parts: [String] = []
+            if let secondaryEntry {
+                let pct = LunarFormatting.percentString(secondaryEntry.window.remainingPercent)
+                parts.append("\(secondaryEntry.shortLabel.uppercased()) \(pct)")
+                if let reset = LunarFormatting.resetCountdownString(for: secondaryEntry.window, now: viewModel.panelNow) {
+                    parts.append(reset)
+                }
             }
             if let plan = activeQuota?.planType, !plan.isEmpty {
                 parts.append(plan)
             }
-            return parts.joined(separator: " · ")
+            return parts.isEmpty ? nil : parts.joined(separator: " · ")
         }()
 
         return VStack(spacing: 0) {
@@ -226,7 +230,7 @@ struct OverviewPageView: View {
                                 Button {
                                     viewModel.selectChatGPTAccount(account.accountID)
                                 } label: {
-                                    let pct = LunarFormatting.percentString(account.fiveHourRemainingPercent)
+                                    let pct = LunarFormatting.percentString(account.headlineWindow?.window.remainingPercent)
                                     let mark = account.accountID == activeQuota?.accountID ? "✓ " : ""
                                     Text("\(mark)\(account.displayName) (\(pct))")
                                 }
@@ -249,7 +253,7 @@ struct OverviewPageView: View {
                     }
 
                     // Primary warm gold pill -> strictly mauveDeep ink for contrast
-                    Text(fiveHourPillText)
+                    Text(headlinePillText)
                         .font(LunarTypography.metricDigit(size: 11, weight: .heavy))
                         .foregroundStyle(palette.inkOnGold)
                         .padding(.horizontal, 11)
@@ -260,22 +264,24 @@ struct OverviewPageView: View {
                         )
 
                     // Secondary frosted pill
-                    Text(sevenDayPillText)
-                        .font(LunarTypography.metricDigit(size: 10.5, weight: .semibold))
-                        .foregroundStyle(palette.heroTextSecondary)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 3)
-                        .background(
-                            Capsule(style: .circular)
-                                .fill(palette.heroSecondaryPillFill)
-                        )
+                    if let secondaryPillText {
+                        Text(secondaryPillText)
+                            .font(LunarTypography.metricDigit(size: 10.5, weight: .semibold))
+                            .foregroundStyle(palette.heroTextSecondary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 3)
+                            .background(
+                                Capsule(style: .circular)
+                                    .fill(palette.heroSecondaryPillFill)
+                            )
+                    }
                 }
 
                 // Signature golden capsule meter
                 LunarCapsuleMeter(
-                    fraction: remaining5h.map { $0 / 100.0 },
+                    fraction: headlineRemaining.map { $0 / 100.0 },
                     leadingSystemImage: "bolt.fill",
-                    valueText: LunarFormatting.percentString(remaining5h),
+                    valueText: LunarFormatting.percentString(headlineRemaining),
                     onHero: true,
                     height: 24,
                     tone: meterTone

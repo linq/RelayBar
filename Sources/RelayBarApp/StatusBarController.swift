@@ -192,7 +192,7 @@ final class StatusBarController: NSObject {
             )
         }
 
-        guard let remaining = viewModel.fiveHourRemainingPercent else {
+        guard let remaining = viewModel.headlineQuotaRemainingPercent else {
             return NSAttributedString(
                 string: " --",
                 attributes: [
@@ -206,7 +206,7 @@ final class StatusBarController: NSObject {
         let text = " \(rounded)%"
 
         let color: NSColor
-        if viewModel.isFiveHourLimitReached || rounded == 0 {
+        if viewModel.isHeadlineQuotaLimitReached || rounded == 0 {
             color = LunarColors.statusBarAlertNSColor
         } else if remaining < 20.0 {
             color = LunarColors.statusBarWarningNSColor
@@ -227,8 +227,10 @@ final class StatusBarController: NSObject {
         let gatewayLine = viewModel.isRunning
             ? "RelayBar · Running on \(viewModel.endpointDisplayString)"
             : "RelayBar · Gateway Stopped"
-        if let remaining = viewModel.fiveHourRemainingPercent {
-            return "\(gatewayLine)\nChatGPT 5h Remaining: \(LunarFormatting.percentString(remaining))"
+        if let headline = viewModel.headlineQuotaWindow,
+           let remaining = headline.window.remainingPercent
+        {
+            return "\(gatewayLine)\nChatGPT \(headline.shortLabel) Remaining: \(LunarFormatting.percentString(remaining))"
         }
         return gatewayLine
     }

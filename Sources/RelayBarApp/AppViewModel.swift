@@ -213,12 +213,24 @@ final class AppViewModel {
         return snapshot.chatGPTQuotas.first
     }
 
+    var headlineQuotaWindow: ChatGPTQuotaWindowEntry? {
+        activeChatGPTQuota?.headlineWindow
+    }
+
+    var headlineQuotaRemainingPercent: Double? {
+        headlineQuotaWindow?.window.remainingPercent
+    }
+
+    var isHeadlineQuotaLimitReached: Bool {
+        headlineQuotaWindow?.window.limitReached == true
+    }
+
     var fiveHourRemainingPercent: Double? {
         activeChatGPTQuota?.fiveHourRemainingPercent
     }
 
     var isFiveHourLimitReached: Bool {
-        activeChatGPTQuota?.primaryWindow?.limitReached == true
+        activeChatGPTQuota?.fiveHourWindow?.limitReached == true
     }
 
     var inFlightRequests: [InFlightRequestSnapshot] {

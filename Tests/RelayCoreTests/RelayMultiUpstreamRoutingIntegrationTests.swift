@@ -49,15 +49,13 @@ struct RelayMultiUpstreamRoutingIntegrationTests {
                 BailianAccountConfig(
                     id: "bailian-cn",
                     displayName: "Bailian Domestic",
-                    region: .domestic,
+                    baseURL: BailianRegionPreset.domestic.baseURL,
                     models: ["qwen3-coder-plus", "glm-4.7"]
                 ),
                 BailianAccountConfig(
                     id: "bailian-intl",
                     displayName: "Bailian International",
-                    region: .international,
-                    customOpenAIBaseURL: URL(string: "https://custom-bailian.example.com/v1")!,
-                    customAnthropicBaseURL: URL(string: "https://custom-bailian.example.com/apps/anthropic")!,
+                    baseURL: URL(string: "https://custom-bailian.example.com/")!,
                     models: ["qwen3-max"],
                     proxyOverride: .systemDefault
                 ),
@@ -126,19 +124,28 @@ struct RelayMultiUpstreamRoutingIntegrationTests {
         #expect(reloadedConfig == persistedConfig)
         #expect(reloadedCreds == credentials)
 
-        // Verify Bailian domestic & international preset URLs and custom URL overrides.
-        #expect(BailianRegionPreset.domestic.openAIBaseURL.absoluteString == "https://coding.dashscope.aliyuncs.com/v1")
-        #expect(BailianRegionPreset.domestic.anthropicBaseURL.absoluteString == "https://coding.dashscope.aliyuncs.com/apps/anthropic")
-        #expect(BailianRegionPreset.international.openAIBaseURL.absoluteString == "https://coding-intl.dashscope.aliyuncs.com/v1")
-        #expect(BailianRegionPreset.international.anthropicBaseURL.absoluteString == "https://coding-intl.dashscope.aliyuncs.com/apps/anthropic")
+        // Verify Bailian single base URL derivation (/compatible-mode/v1 & /apps/anthropic) and presets.
+        #expect(BailianRegionPreset.domestic.openAIBaseURL.absoluteString == "https://dashscope.aliyuncs.com/compatible-mode/v1")
+        #expect(BailianRegionPreset.domestic.anthropicBaseURL.absoluteString == "https://dashscope.aliyuncs.com/apps/anthropic")
+        #expect(BailianRegionPreset.international.openAIBaseURL.absoluteString == "https://dashscope-intl.aliyuncs.com/compatible-mode/v1")
+        #expect(BailianRegionPreset.international.anthropicBaseURL.absoluteString == "https://dashscope-intl.aliyuncs.com/apps/anthropic")
 
         let cnAccount = try #require(reloadedConfig.bailianAccounts.first { $0.id == "bailian-cn" })
         #expect(cnAccount.effectiveOpenAIBaseURL == BailianRegionPreset.domestic.openAIBaseURL)
         #expect(cnAccount.effectiveAnthropicBaseURL == BailianRegionPreset.domestic.anthropicBaseURL)
 
         let intlAccount = try #require(reloadedConfig.bailianAccounts.first { $0.id == "bailian-intl" })
-        #expect(intlAccount.effectiveOpenAIBaseURL.absoluteString == "https://custom-bailian.example.com/v1")
+        #expect(intlAccount.effectiveOpenAIBaseURL.absoluteString == "https://custom-bailian.example.com/compatible-mode/v1")
         #expect(intlAccount.effectiveAnthropicBaseURL.absoluteString == "https://custom-bailian.example.com/apps/anthropic")
+
+        // Verify legacy persisted Bailian JSON (region + customOpenAIBaseURL/customAnthropicBaseURL) decodes cleanly.
+        let legacyJSON = Data("""
+        {"id":"legacy-bl","displayName":"Legacy","region":"international","customAnthropicBaseURL":"https://legacy.example.com/apps/anthropic","isEnabled":true,"models":[]}
+        """.utf8)
+        let decodedLegacy = try JSONDecoder().decode(BailianAccountConfig.self, from: legacyJSON)
+        #expect(decodedLegacy.baseURL.absoluteString == "https://legacy.example.com")
+        #expect(decodedLegacy.effectiveOpenAIBaseURL.absoluteString == "https://legacy.example.com/compatible-mode/v1")
+        #expect(decodedLegacy.effectiveAnthropicBaseURL.absoluteString == "https://legacy.example.com/apps/anthropic")
 
         // Verify loading combined RelayGatewayConfig applies localAuthEnabled + credentials.
         let gatewayConfig = try reloadedStore.loadGatewayConfig()
@@ -200,15 +207,13 @@ struct RelayMultiUpstreamRoutingIntegrationTests {
                 BailianAccountConfig(
                     id: "bl-cn",
                     displayName: "Bailian CN",
-                    region: .domestic,
-                    customOpenAIBaseURL: bailianOpenAIStub.baseURL.appendingPathComponent("v1"),
-                    customAnthropicBaseURL: bailianOpenAIStub.baseURL.appendingPathComponent("apps/anthropic"),
+                    baseURL: bailianOpenAIStub.baseURL,
                     models: ["qwen3-coder-plus", "glm-4.7"]
                 ),
                 BailianAccountConfig(
                     id: "bl-disabled",
                     displayName: "Bailian Disabled",
-                    region: .international,
+                    baseURL: BailianRegionPreset.international.baseURL,
                     isEnabled: false,
                     models: ["hidden-model"]
                 ),
@@ -301,7 +306,7 @@ struct RelayMultiUpstreamRoutingIntegrationTests {
             #expect(oaReq1.headerValue("Authorization") == "Bearer sk-oa-1-secret")
             #expect(bailianOpenAIStub.recordedRequests.isEmpty)
 
-            // 2. Explicit prefix /bailian/v1/chat/completions strips /bailian and routes to Bailian OpenAI base URL (/v1 + /v1/... deduplicated).
+            // 2. Explicit prefix /bailian/v1/chat/completions strips /bailian and routes to Bailian OpenAI base URL (/compatible-mode/v1 + /v1/... deduplicated).
             var explicitBailian = URLRequest(url: URL(string: "\(address.baseURL.absoluteString)/bailian/v1/chat/completions")!)
             explicitBailian.httpMethod = "POST"
             explicitBailian.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -313,7 +318,7 @@ struct RelayMultiUpstreamRoutingIntegrationTests {
             #expect((resp2 as? HTTPURLResponse)?.statusCode == 200)
 
             let blReq1 = try #require(bailianOpenAIStub.recordedRequests.last)
-            #expect(blReq1.uri == "/v1/chat/completions")
+            #expect(blReq1.uri == "/compatible-mode/v1/chat/completions")
             #expect(blReq1.headerValue("Authorization") == "Bearer sk-sp-bl-cn-secret")
 
             // 3. Root /v1/chat/completions with alias rule ("fast-coder" -> bailian + targetModel "qwen3-coder-plus").
@@ -668,8 +673,7 @@ struct RelayMultiUpstreamRoutingIntegrationTests {
                     BailianAccountConfig(
                         id: "bl-anthro",
                         displayName: "Bailian Anthropic",
-                        region: .domestic,
-                        customAnthropicBaseURL: bailianAnthropicStub.baseURL.appendingPathComponent("apps/anthropic"),
+                        baseURL: bailianAnthropicStub.baseURL,
                         models: ["qwen3-coder-plus"]
                     ),
                 ],
@@ -892,8 +896,7 @@ struct RelayMultiUpstreamRoutingIntegrationTests {
                 bailianAccounts: [
                     BailianAccountConfig(
                         id: "bl-direct",
-                        region: .domestic,
-                        customOpenAIBaseURL: directStub.baseURL.appendingPathComponent("v1")
+                        baseURL: directStub.baseURL
                     ),
                 ]
             ),
@@ -1010,8 +1013,7 @@ struct RelayMultiUpstreamRoutingIntegrationTests {
                 bailianAccounts: [
                     BailianAccountConfig(
                         id: "bl-1",
-                        region: .domestic,
-                        customAnthropicBaseURL: stub.baseURL.appendingPathComponent("apps/anthropic"),
+                        baseURL: stub.baseURL,
                         models: ["qwen3-coder-plus"]
                     ),
                 ]

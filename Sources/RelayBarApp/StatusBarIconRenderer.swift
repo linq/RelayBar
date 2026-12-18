@@ -7,134 +7,106 @@ enum StatusBarIconState: Equatable, Sendable {
 }
 
 enum StatusBarIconRenderer {
-    static let iconSize = NSSize(width: 21, height: 18)
+    static let iconSize = NSSize(width: 20, height: 18)
 
     /// Renders a pure monochrome macOS template status bar icon (`isTemplate = true`).
-    /// Silhouette: centered rounded relay core flanked by symmetrical left & right signal arcs.
-    /// Each arc is drawn as its own NSBezierPath with `.round` lineCapStyle to avoid CoreGraphics
-    /// mitered-beak artifacts on multi-subpath stroked arcs.
+    /// Silhouette: left local gateway node branching via symmetrical horizontal S-curves
+    /// into two right-hand upstream nodes. Each curve is drawn as its own NSBezierPath
+    /// with `.round` lineCapStyle to avoid CoreGraphics miter artifacts.
     static func renderImage(for state: StatusBarIconState) -> NSImage {
         let image = NSImage(size: iconSize, flipped: false) { rect in
             NSColor.black.setStroke()
             NSColor.black.setFill()
 
-            let cx = rect.midX
             let cy = rect.midY
-
-            // Centered vertical relay capsule core
-            let coreWidth: CGFloat = 4.2
-            let coreHeight: CGFloat = 8.6
-            let coreRect = NSRect(
-                x: cx - coreWidth / 2,
-                y: cy - coreHeight / 2,
-                width: coreWidth,
-                height: coreHeight
-            )
-            let corePath = NSBezierPath(
-                roundedRect: coreRect,
-                xRadius: coreWidth / 2,
-                yRadius: coreWidth / 2
-            )
+            let inputCenter = NSPoint(x: 3.7, y: cy)
+            let splitPoint = NSPoint(x: 7.7, y: cy)
+            let upperCenter = NSPoint(x: 16.1, y: cy + 4.6)
+            let lowerCenter = NSPoint(x: 16.1, y: cy - 4.6)
 
             switch state {
             case .offline:
-                corePath.lineWidth = 1.4
-                corePath.stroke()
+                let strokeWidth: CGFloat = 1.35
+                let inputRadius: CGFloat = 2.05
+                let outputRadius: CGFloat = 1.85
 
-                // Single subtle inner pair of symmetrical arcs
-                strokeArc(
-                    center: NSPoint(x: cx, y: cy),
-                    radius: 5.5,
-                    startAngle: -36,
-                    endAngle: 36,
-                    lineWidth: 1.35
+                // Connect cleanly from node perimeters so tracks never cross inside hollow circles
+                let stemStart = NSPoint(x: inputCenter.x + inputRadius, y: cy)
+                let upperEnd = NSPoint(x: upperCenter.x - outputRadius, y: upperCenter.y)
+                let lowerEnd = NSPoint(x: lowerCenter.x - outputRadius, y: lowerCenter.y)
+
+                strokeUpperTrack(
+                    from: stemStart,
+                    split: splitPoint,
+                    to: upperEnd,
+                    control1X: 11.1,
+                    control2X: 10.9,
+                    lineWidth: strokeWidth
                 )
-                strokeArc(
-                    center: NSPoint(x: cx, y: cy),
-                    radius: 5.5,
-                    startAngle: 144,
-                    endAngle: 216,
-                    lineWidth: 1.35
+                strokeLowerTrack(
+                    from: splitPoint,
+                    to: lowerEnd,
+                    control1X: 11.1,
+                    control2X: 10.9,
+                    lineWidth: strokeWidth
                 )
+
+                strokeCircle(center: inputCenter, radius: inputRadius, lineWidth: strokeWidth)
+                strokeCircle(center: upperCenter, radius: outputRadius, lineWidth: strokeWidth)
+                strokeCircle(center: lowerCenter, radius: outputRadius, lineWidth: strokeWidth)
 
             case .ready:
-                corePath.fill()
+                let strokeWidth: CGFloat = 1.55
+                let inputRadius: CGFloat = 2.25
+                let outputRadius: CGFloat = 2.05
 
-                // Inner symmetrical arcs
-                strokeArc(
-                    center: NSPoint(x: cx, y: cy),
-                    radius: 5.2,
-                    startAngle: -37,
-                    endAngle: 37,
-                    lineWidth: 1.45
+                strokeUpperTrack(
+                    from: inputCenter,
+                    split: splitPoint,
+                    to: upperCenter,
+                    control1X: 11.7,
+                    control2X: 11.5,
+                    lineWidth: strokeWidth
                 )
-                strokeArc(
-                    center: NSPoint(x: cx, y: cy),
-                    radius: 5.2,
-                    startAngle: 143,
-                    endAngle: 217,
-                    lineWidth: 1.45
+                strokeLowerTrack(
+                    from: splitPoint,
+                    to: lowerCenter,
+                    control1X: 11.7,
+                    control2X: 11.5,
+                    lineWidth: strokeWidth
                 )
 
-                // Outer symmetrical arcs
-                strokeArc(
-                    center: NSPoint(x: cx, y: cy),
-                    radius: 8.2,
-                    startAngle: -41,
-                    endAngle: 41,
-                    lineWidth: 1.45
-                )
-                strokeArc(
-                    center: NSPoint(x: cx, y: cy),
-                    radius: 8.2,
-                    startAngle: 139,
-                    endAngle: 221,
-                    lineWidth: 1.45
-                )
+                fillCircle(center: inputCenter, radius: inputRadius)
+                fillCircle(center: upperCenter, radius: outputRadius)
+                fillCircle(center: lowerCenter, radius: outputRadius)
 
             case .active:
-                corePath.fill()
+                let strokeWidth: CGFloat = 1.85
+                let inputRadius: CGFloat = 2.35
+                let outputRadius: CGFloat = 2.15
 
-                // Bolder inner & outer symmetrical arcs with clean breathing room
-                strokeArc(
-                    center: NSPoint(x: cx, y: cy),
-                    radius: 5.2,
-                    startAngle: -39,
-                    endAngle: 39,
-                    lineWidth: 1.7
+                strokeUpperTrack(
+                    from: inputCenter,
+                    split: splitPoint,
+                    to: upperCenter,
+                    control1X: 11.7,
+                    control2X: 11.5,
+                    lineWidth: strokeWidth
                 )
-                strokeArc(
-                    center: NSPoint(x: cx, y: cy),
-                    radius: 5.2,
-                    startAngle: 141,
-                    endAngle: 219,
-                    lineWidth: 1.7
-                )
-
-                strokeArc(
-                    center: NSPoint(x: cx, y: cy),
-                    radius: 8.2,
-                    startAngle: -43,
-                    endAngle: 26,
-                    lineWidth: 1.7
-                )
-                strokeArc(
-                    center: NSPoint(x: cx, y: cy),
-                    radius: 8.2,
-                    startAngle: 137,
-                    endAngle: 223,
-                    lineWidth: 1.7
+                strokeLowerTrack(
+                    from: splitPoint,
+                    to: lowerCenter,
+                    control1X: 11.7,
+                    control2X: 11.5,
+                    lineWidth: strokeWidth
                 )
 
-                // Crisp top-right live transmission indicator dot
-                let dotDiameter: CGFloat = 2.8
-                let dotRect = NSRect(
-                    x: rect.maxX - dotDiameter - 0.8,
-                    y: rect.maxY - dotDiameter - 1.0,
-                    width: dotDiameter,
-                    height: dotDiameter
-                )
-                NSBezierPath(ovalIn: dotRect).fill()
+                fillCircle(center: inputCenter, radius: inputRadius)
+                fillCircle(center: upperCenter, radius: outputRadius)
+                fillCircle(center: lowerCenter, radius: outputRadius)
+
+                // Crisp centered live transmission pulse dot between upstream nodes
+                fillCircle(center: NSPoint(x: 15.9, y: cy), radius: 1.2)
             }
 
             return true
@@ -144,24 +116,67 @@ enum StatusBarIconRenderer {
         return image
     }
 
-    private static func strokeArc(
-        center: NSPoint,
-        radius: CGFloat,
-        startAngle: CGFloat,
-        endAngle: CGFloat,
+    private static func strokeUpperTrack(
+        from start: NSPoint,
+        split: NSPoint,
+        to end: NSPoint,
+        control1X: CGFloat,
+        control2X: CGFloat,
         lineWidth: CGFloat
     ) {
         let path = NSBezierPath()
-        path.appendArc(
-            withCenter: center,
-            radius: radius,
-            startAngle: startAngle,
-            endAngle: endAngle,
-            clockwise: false
+        path.move(to: start)
+        path.line(to: split)
+        path.curve(
+            to: end,
+            controlPoint1: NSPoint(x: control1X, y: split.y),
+            controlPoint2: NSPoint(x: control2X, y: end.y)
         )
         path.lineWidth = lineWidth
         path.lineCapStyle = .round
         path.lineJoinStyle = .round
+        path.stroke()
+    }
+
+    private static func strokeLowerTrack(
+        from split: NSPoint,
+        to end: NSPoint,
+        control1X: CGFloat,
+        control2X: CGFloat,
+        lineWidth: CGFloat
+    ) {
+        let path = NSBezierPath()
+        path.move(to: split)
+        path.curve(
+            to: end,
+            controlPoint1: NSPoint(x: control1X, y: split.y),
+            controlPoint2: NSPoint(x: control2X, y: end.y)
+        )
+        path.lineWidth = lineWidth
+        path.lineCapStyle = .round
+        path.lineJoinStyle = .round
+        path.stroke()
+    }
+
+    private static func fillCircle(center: NSPoint, radius: CGFloat) {
+        let rect = NSRect(
+            x: center.x - radius,
+            y: center.y - radius,
+            width: radius * 2,
+            height: radius * 2
+        )
+        NSBezierPath(ovalIn: rect).fill()
+    }
+
+    private static func strokeCircle(center: NSPoint, radius: CGFloat, lineWidth: CGFloat) {
+        let rect = NSRect(
+            x: center.x - radius,
+            y: center.y - radius,
+            width: radius * 2,
+            height: radius * 2
+        )
+        let path = NSBezierPath(ovalIn: rect)
+        path.lineWidth = lineWidth
         path.stroke()
     }
 

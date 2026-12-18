@@ -5,21 +5,41 @@ import CoreGraphics
 import Foundation
 import SwiftUI
 
-// MARK: - Single-Arc Shape (Separate Path per Arc to Avoid CoreGraphics Miter Artifacts)
+// MARK: - Separate Routing Branch Shapes (Separate Path per Curve to Avoid Miter Artifacts)
 
-struct SeparateArcShape: Shape {
-    let radius: CGFloat
-    let startDegrees: Double
-    let endDegrees: Double
+struct RelayUpperTrackShape: Shape {
+    let inputCenter: CGPoint
+    let splitPoint: CGPoint
+    let upperCenter: CGPoint
+    let control1X: CGFloat
+    let control2X: CGFloat
 
     func path(in rect: CGRect) -> Path {
         var path = Path()
-        path.addArc(
-            center: CGPoint(x: rect.midX, y: rect.midY),
-            radius: radius,
-            startAngle: .degrees(startDegrees),
-            endAngle: .degrees(endDegrees),
-            clockwise: false
+        path.move(to: inputCenter)
+        path.addLine(to: splitPoint)
+        path.addCurve(
+            to: upperCenter,
+            control1: CGPoint(x: control1X, y: splitPoint.y),
+            control2: CGPoint(x: control2X, y: upperCenter.y)
+        )
+        return path
+    }
+}
+
+struct RelayLowerTrackShape: Shape {
+    let splitPoint: CGPoint
+    let lowerCenter: CGPoint
+    let control1X: CGFloat
+    let control2X: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        path.move(to: splitPoint)
+        path.addCurve(
+            to: lowerCenter,
+            control1: CGPoint(x: control1X, y: splitPoint.y),
+            control2: CGPoint(x: control2X, y: lowerCenter.y)
         )
         return path
     }
@@ -89,7 +109,7 @@ struct RelayBarAppIconView: View {
             // 3. Subtle bottom horizon sweep matching main window silhouette
             horizonSweep
 
-            // 4. Sculpted warm-gold RelayBar dual-arc + capsule emblem
+            // 4. Sculpted warm-gold RelayBar routing-fork emblem
             sculptedEmblem
         }
         .clipShape(squircle)
@@ -140,62 +160,99 @@ struct RelayBarAppIconView: View {
             endPoint: .bottom
         )
 
-        // Centered ~460x344 silhouette inside 824x824 (~22% internal breathing margin)
-        let emblemFrameSize = CGSize(width: 480, height: 360)
+        // Centered ~484x368 silhouette inside 824x824 (~21% horizontal breathing margin)
+        let emblemFrameSize = CGSize(width: 510, height: 400)
 
         return ZStack {
-            // Primary warm-gold sculpted silhouette
-            emblemGeometry(fillStyle: goldGradient)
+            // Primary warm-gold sculpted silhouette (masked as one unified shape for uniform gradient)
+            Rectangle()
+                .fill(goldGradient)
                 .frame(width: emblemFrameSize.width, height: emblemFrameSize.height)
-
-            // Subtle warm top specular bevel clipped cleanly inside the emblem silhouette
-            emblemGeometry(
-                fillStyle: LinearGradient(
-                    stops: [
-                        .init(color: Color.white.opacity(0.32), location: 0.0),
-                        .init(color: Color.white.opacity(0.08), location: 0.22),
-                        .init(color: Color.clear, location: 0.45),
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
+                .mask(
+                    emblemMask()
+                        .frame(width: emblemFrameSize.width, height: emblemFrameSize.height)
                 )
-            )
-            .frame(width: emblemFrameSize.width, height: emblemFrameSize.height)
-            .offset(y: 3)
-            .mask(
-                emblemGeometry(fillStyle: Color.white)
-                    .frame(width: emblemFrameSize.width, height: emblemFrameSize.height)
-            )
-            .opacity(0.65)
+
+            // Subtle warm top specular bevel clipped cleanly inside the unified emblem silhouette
+            Rectangle()
+                .fill(
+                    LinearGradient(
+                        stops: [
+                            .init(color: Color.white.opacity(0.34), location: 0.0),
+                            .init(color: Color.white.opacity(0.08), location: 0.24),
+                            .init(color: Color.clear, location: 0.48),
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+                .frame(width: emblemFrameSize.width, height: emblemFrameSize.height)
+                .mask(
+                    emblemMask()
+                        .frame(width: emblemFrameSize.width, height: emblemFrameSize.height)
+                        .offset(y: 3)
+                )
+                .mask(
+                    emblemMask()
+                        .frame(width: emblemFrameSize.width, height: emblemFrameSize.height)
+                )
+                .opacity(0.65)
         }
+        .offset(x: -5)
         .compositingGroup()
         .shadow(color: Color.black.opacity(0.35), radius: 18, x: 0, y: 12)
     }
 
-    private func emblemGeometry<S: ShapeStyle>(fillStyle: S) -> some View {
-        let arcStroke = StrokeStyle(lineWidth: 44, lineCap: .round, lineJoin: .round)
+    private func emblemMask() -> some View {
+        let trackStroke = StrokeStyle(lineWidth: 50, lineCap: .round, lineJoin: .round)
 
-        return ZStack {
-            // Centered vertical relay capsule core
-            RoundedRectangle(cornerRadius: 54, style: .continuous)
-                .fill(fillStyle)
-                .frame(width: 108, height: 228)
+        let inputCenter = CGPoint(x: 72, y: 200)
+        let splitPoint = CGPoint(x: 186, y: 200)
+        let upperCenter = CGPoint(x: 442, y: 68)
+        let lowerCenter = CGPoint(x: 442, y: 332)
+        let control1X: CGFloat = 310
+        let control2X: CGFloat = 304
 
-            // Inner right arc (separate Shape)
-            SeparateArcShape(radius: 132, startDegrees: -38, endDegrees: 38)
-                .stroke(fillStyle, style: arcStroke)
+        let inputRadius: CGFloat = 62
+        let outputRadius: CGFloat = 52
 
-            // Inner left arc (separate Shape)
-            SeparateArcShape(radius: 132, startDegrees: 142, endDegrees: 218)
-                .stroke(fillStyle, style: arcStroke)
+        return ZStack(alignment: .topLeading) {
+            // Stem + upper smooth S-curve routing track (separate Shape)
+            RelayUpperTrackShape(
+                inputCenter: inputCenter,
+                splitPoint: splitPoint,
+                upperCenter: upperCenter,
+                control1X: control1X,
+                control2X: control2X
+            )
+            .stroke(Color.white, style: trackStroke)
 
-            // Outer right arc (separate Shape)
-            SeparateArcShape(radius: 210, startDegrees: -42, endDegrees: 42)
-                .stroke(fillStyle, style: arcStroke)
+            // Lower smooth S-curve routing track (separate Shape)
+            RelayLowerTrackShape(
+                splitPoint: splitPoint,
+                lowerCenter: lowerCenter,
+                control1X: control1X,
+                control2X: control2X
+            )
+            .stroke(Color.white, style: trackStroke)
 
-            // Outer left arc (separate Shape)
-            SeparateArcShape(radius: 210, startDegrees: 138, endDegrees: 222)
-                .stroke(fillStyle, style: arcStroke)
+            // Left local gateway input node
+            Circle()
+                .fill(Color.white)
+                .frame(width: inputRadius * 2, height: inputRadius * 2)
+                .position(inputCenter)
+
+            // Upper-right upstream node
+            Circle()
+                .fill(Color.white)
+                .frame(width: outputRadius * 2, height: outputRadius * 2)
+                .position(upperCenter)
+
+            // Lower-right upstream node
+            Circle()
+                .fill(Color.white)
+                .frame(width: outputRadius * 2, height: outputRadius * 2)
+                .position(lowerCenter)
         }
     }
 }

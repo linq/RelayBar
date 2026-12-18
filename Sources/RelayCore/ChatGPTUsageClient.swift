@@ -65,12 +65,24 @@ enum ChatGPTUsageClient {
             ? ChatGPTQuotaParser.parseUsageJSON(data, now: fetchedAt)
             : nil
 
-        let mergedUpdate = ChatGPTQuotaUpdate(
-            primaryWindow: bodyUpdate?.primaryWindow ?? headerUpdate.primaryWindow,
-            secondaryWindow: bodyUpdate?.secondaryWindow ?? headerUpdate.secondaryWindow,
-            planType: bodyUpdate?.planType ?? headerUpdate.planType,
-            email: bodyUpdate?.email ?? headerUpdate.email
-        )
+        let mergedUpdate: ChatGPTQuotaUpdate
+        if let bodyUpdate, bodyUpdate.hasAnyWindowData {
+            mergedUpdate = ChatGPTQuotaUpdate(
+                primaryWindow: bodyUpdate.primaryWindow,
+                secondaryWindow: bodyUpdate.secondaryWindow,
+                planType: bodyUpdate.planType ?? headerUpdate.planType,
+                email: bodyUpdate.email ?? headerUpdate.email
+            )
+        } else {
+            mergedUpdate = ChatGPTQuotaUpdate(
+                primaryWindow: bodyUpdate?.primaryWindow ?? headerUpdate.primaryWindow,
+                secondaryWindow: bodyUpdate?.secondaryWindow ?? headerUpdate.secondaryWindow,
+                clearsPrimaryWindow: headerUpdate.clearsPrimaryWindow,
+                clearsSecondaryWindow: headerUpdate.clearsSecondaryWindow,
+                planType: bodyUpdate?.planType ?? headerUpdate.planType,
+                email: bodyUpdate?.email ?? headerUpdate.email
+            )
+        }
 
         return ChatGPTUsageFetchResult(
             statusCode: httpResponse.statusCode,

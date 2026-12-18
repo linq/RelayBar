@@ -380,8 +380,16 @@ enum UpstreamConnectivityTester {
                 }
 
                 let detail: String
-                if let rem = result.mergedUpdate.primaryWindow?.remainingPercent {
-                    detail = "Connected (HTTP \(result.statusCode) · 5h \(Int(rem.rounded()))%)"
+                if let primary = result.mergedUpdate.primaryWindow,
+                   let rem = primary.remainingPercent
+                {
+                    let label = primary.durationLabel ?? "5h"
+                    detail = "Connected (HTTP \(result.statusCode) · \(label) \(Int(rem.rounded()))%)"
+                } else if let secondary = result.mergedUpdate.secondaryWindow,
+                          let rem = secondary.remainingPercent
+                {
+                    let label = secondary.durationLabel ?? "7d"
+                    detail = "Connected (HTTP \(result.statusCode) · \(label) \(Int(rem.rounded()))%)"
                 } else {
                     detail = "Connected (HTTP \(result.statusCode))"
                 }

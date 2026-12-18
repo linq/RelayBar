@@ -21,11 +21,15 @@ enum ChatGPTQuotaParser {
             limitReached: secondaryReached,
             now: now
         )
+        let clearsPrimary = primary == nil && hasExplicitDisabledHeaderWindow(prefix: "x-codex-primary", headers: headers)
+        let clearsSecondary = secondary == nil && hasExplicitDisabledHeaderWindow(prefix: "x-codex-secondary", headers: headers)
         let planType = headerValue("x-codex-plan-type", in: headers)
 
         return ChatGPTQuotaUpdate(
             primaryWindow: primary,
             secondaryWindow: secondary,
+            clearsPrimaryWindow: clearsPrimary,
+            clearsSecondaryWindow: clearsSecondary,
             planType: planType,
             email: nil
         )
@@ -85,15 +89,24 @@ enum ChatGPTQuotaParser {
         let usedPercent = doubleValue(dict["used_percent"]) ?? doubleValue(dict["usedPercent"])
         let remainingPercent = doubleValue(dict["remaining_percent"]) ?? doubleValue(dict["remainingPercent"])
 
+        let rawWindowMinutes = intValue(dict["window_minutes"]) ?? intValue(dict["windowMinutes"])
+        if let rawWindowMinutes, rawWindowMinutes <= 0 {
+            return nil
+        }
+
+        let rawWindowSeconds = doubleValue(dict["limit_window_seconds"])
+            ?? doubleValue(dict["limitWindowSeconds"])
+            ?? doubleValue(dict["window_seconds"])
+        if rawWindowMinutes == nil, let rawWindowSeconds, rawWindowSeconds <= 0 {
+            return nil
+        }
+
         let windowMinutes: Int? = {
-            if let mins = intValue(dict["window_minutes"]) ?? intValue(dict["windowMinutes"]) {
+            if let mins = rawWindowMinutes {
                 return mins
             }
-            if let seconds = doubleValue(dict["limit_window_seconds"])
-                ?? doubleValue(dict["limitWindowSeconds"])
-                ?? doubleValue(dict["window_seconds"])
-            {
-                return Int((seconds / 60.0).rounded())
+            if let seconds = rawWindowSeconds {
+                return max(1, Int((seconds / 60.0).rounded()))
             }
             return nil
         }()
@@ -183,6 +196,9 @@ enum ChatGPTQuotaParser {
         let usedPercent = headerValue("\(prefix)-used-percent", in: headers).flatMap(parseDouble)
         let remainingPercent = headerValue("\(prefix)-remaining-percent", in: headers).flatMap(parseDouble)
         let windowMinutes = headerValue("\(prefix)-window-minutes", in: headers).flatMap(parseInt)
+        if let windowMinutes, windowMinutes <= 0 {
+            return nil
+        }
         let resetAfterSeconds = headerValue("\(prefix)-reset-after-seconds", in: headers).flatMap(parseDouble)
         let parsedResetAt = headerValue("\(prefix)-reset-at", in: headers).flatMap(parseTimestampOrDate)
         let resetAt = parsedResetAt ?? resetAfterSeconds.map { now.addingTimeInterval($0) }
@@ -204,6 +220,16 @@ enum ChatGPTQuotaParser {
             resetAfterSeconds: resetAfterSeconds,
             limitReached: limitReached
         )
+    }
+
+    private static func hasExplicitDisabledHeaderWindow(
+        prefix: String,
+        headers: [(String, String)]
+    ) -> Bool {
+        guard let windowMinutes = headerValue("\(prefix)-window-minutes", in: headers).flatMap(parseInt) else {
+            return false
+        }
+        return windowMinutes <= 0
     }
 
     static func parseTimestampOrDate(_ raw: String) -> Date? {

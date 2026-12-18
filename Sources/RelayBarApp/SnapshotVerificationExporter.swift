@@ -264,8 +264,9 @@ enum SnapshotVerificationExporter {
             onContentHeightChange: { _ in }
         )
         let palette = LunarPalette(colorScheme: colorScheme)
+        let cornerRadius = VibrancyPanelController.cornerRadius
         let backdrop = ZStack {
-            // Patterned desktop-like wallpaper preview behind the continuous squircle vibrancy card
+            // Patterned desktop-like wallpaper preview behind the continuous squircle HUD glass panel
             LinearGradient(
                 colors: palette.verificationWallpaperColors,
                 startPoint: .topLeading,
@@ -274,11 +275,11 @@ enum SnapshotVerificationExporter {
 
             panelView
                 .background(
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .fill(palette.verificationPanelFill)
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .fill(palette.verificationHudBackdrop)
                 )
-                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                .shadow(color: palette.verificationPanelShadow, radius: 22, y: 12)
+                .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+                .shadow(color: palette.verificationPanelShadow, radius: 8, y: 6)
                 .padding(28)
         }
         .environment(\.colorScheme, colorScheme)

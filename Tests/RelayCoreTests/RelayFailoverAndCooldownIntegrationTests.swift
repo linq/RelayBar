@@ -233,13 +233,13 @@ struct RelayFailoverAndCooldownIntegrationTests {
                     BailianAccountConfig(
                         id: "bl-1",
                         displayName: "Bailian 1",
-                        customAnthropicBaseURL: blPrimaryStub.baseURL.appendingPathComponent("apps/anthropic"),
+                        baseURL: blPrimaryStub.baseURL,
                         models: ["qwen3-coder-plus"]
                     ),
                     BailianAccountConfig(
                         id: "bl-2",
                         displayName: "Bailian 2",
-                        customAnthropicBaseURL: blBackupStub.baseURL.appendingPathComponent("apps/anthropic"),
+                        baseURL: blBackupStub.baseURL,
                         models: ["qwen3-coder-plus"]
                     ),
                 ],
