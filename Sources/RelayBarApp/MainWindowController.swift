@@ -96,6 +96,14 @@ struct MainWindowShellView: View {
             }
         }
         .ignoresSafeArea()
+        .sheet(item: $viewModel.activeTransferSheet) { request in
+            switch request {
+            case .export:
+                ConfigExportSheet(viewModel: viewModel)
+            case .importPreview(let sourceURL, let preview):
+                ConfigImportSheet(sourceURL: sourceURL, preview: preview, viewModel: viewModel)
+            }
+        }
     }
 
     private func headerBar(palette: LunarPalette) -> some View {

@@ -302,6 +302,36 @@ struct SettingsPageView: View {
                 }
                 .buttonStyle(LunarPillButtonStyle(tone: .danger))
             }
+
+            HStack(spacing: 6) {
+                Text("Configuration")
+                    .font(LunarTypography.rowTitle())
+                    .foregroundStyle(palette.textPrimary)
+
+                Spacer()
+
+                Button {
+                    viewModel.presentExportConfiguration()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "square.and.arrow.up")
+                            .font(.system(size: 10, weight: .bold))
+                        Text("Export…")
+                    }
+                }
+                .buttonStyle(LunarPillButtonStyle(tone: .neutral))
+
+                Button {
+                    viewModel.presentImportConfiguration()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "square.and.arrow.down")
+                            .font(.system(size: 10, weight: .bold))
+                        Text("Import…")
+                    }
+                }
+                .buttonStyle(LunarPillButtonStyle(tone: .neutral))
+            }
         }
     }
 

@@ -8,13 +8,12 @@ struct RelayBarMain {
         let options = AppLaunchOptions.parse()
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
-        app.mainMenu = makeMainMenu()
-
         // Default nil follows macOS system appearance automatically;
         // optional --appearance light|dark or RELAYBAR_APPEARANCE overrides for verification.
         app.appearance = options.appearanceOverride?.nsAppearance
 
         let delegate = RelayBarAppDelegate(options: options)
+        app.mainMenu = makeMainMenu(delegate: delegate)
         app.delegate = delegate
         app.run()
     }
@@ -22,7 +21,7 @@ struct RelayBarMain {
     /// Accessory apps without a NIB/SwiftUI `App` have a nil `mainMenu`, which prevents
     /// AppKit from dispatching Cmd+C/V/X/A/Z/W/Q key equivalents to focused text fields.
     @MainActor
-    private static func makeMainMenu() -> NSMenu {
+    private static func makeMainMenu(delegate: RelayBarAppDelegate) -> NSMenu {
         let mainMenu = NSMenu()
 
         let appMenuItem = NSMenuItem()
@@ -42,6 +41,23 @@ struct RelayBarMain {
 
         let fileMenuItem = NSMenuItem()
         let fileMenu = NSMenu(title: "File")
+        let exportItem = fileMenu.addItem(
+            withTitle: "Export Configuration…",
+            action: #selector(RelayBarAppDelegate.exportConfigurationMenuAction(_:)),
+            keyEquivalent: "e"
+        )
+        exportItem.keyEquivalentModifierMask = [.command, .shift]
+        exportItem.target = delegate
+
+        let importItem = fileMenu.addItem(
+            withTitle: "Import Configuration…",
+            action: #selector(RelayBarAppDelegate.importConfigurationMenuAction(_:)),
+            keyEquivalent: "i"
+        )
+        importItem.keyEquivalentModifierMask = [.command, .shift]
+        importItem.target = delegate
+
+        fileMenu.addItem(.separator())
         fileMenu.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         fileMenuItem.submenu = fileMenu
         mainMenu.addItem(fileMenuItem)
@@ -173,5 +189,15 @@ final class RelayBarAppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         viewModel.shutdownSynchronously()
+    }
+
+    @objc func exportConfigurationMenuAction(_ sender: Any?) {
+        mainWindowController.showWindow(selecting: .settings)
+        viewModel.presentExportConfiguration()
+    }
+
+    @objc func importConfigurationMenuAction(_ sender: Any?) {
+        mainWindowController.showWindow(selecting: .settings)
+        viewModel.presentImportConfiguration()
     }
 }

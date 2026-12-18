@@ -20,6 +20,10 @@ public struct RelayConfigStore: Sendable {
         dataDirectory.appendingPathComponent("credentials.json")
     }
 
+    public var backupsDirectoryURL: URL {
+        dataDirectory.appendingPathComponent("backups", isDirectory: true)
+    }
+
     public func save(config: RelayPersistedConfig, credentials: RelayCredentials) throws {
         try save(config: config)
         try save(credentials: credentials)
@@ -27,12 +31,80 @@ public struct RelayConfigStore: Sendable {
 
     public func save(config: RelayPersistedConfig) throws {
         let data = try makeEncoder().encode(config)
-        try atomicWrite(data: data, to: configFileURL, mode: 0o644)
+        try Self.atomicWrite(data: data, to: configFileURL, mode: 0o644)
     }
 
     public func save(credentials: RelayCredentials) throws {
         let data = try makeEncoder().encode(credentials)
-        try atomicWrite(data: data, to: credentialsFileURL, mode: 0o600)
+        try Self.atomicWrite(data: data, to: credentialsFileURL, mode: 0o600)
+    }
+
+    /// Snapshots existing `config.json` and `credentials.json` under `backups/` and prunes
+    /// oldest snapshots beyond `maxSnapshots`. Returns nil if neither file exists yet.
+    @discardableResult
+    public func createBackupSnapshot(now: Date = Date(), maxSnapshots: Int = 5) throws -> URL? {
+        let fm = FileManager.default
+        let hasConfig = fm.fileExists(atPath: configFileURL.path)
+        let hasCredentials = fm.fileExists(atPath: credentialsFileURL.path)
+        guard hasConfig || hasCredentials else {
+            return nil
+        }
+
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "yyyyMMdd-HHmmss-SSS"
+        let shortID = String(UUID().uuidString.prefix(8)).lowercased()
+        let snapshotName = "\(formatter.string(from: now))-\(shortID)"
+        let snapshotDir = backupsDirectoryURL.appendingPathComponent(snapshotName, isDirectory: true)
+
+        try fm.createDirectory(at: snapshotDir, withIntermediateDirectories: true)
+
+        if hasConfig {
+            let data = try Data(contentsOf: configFileURL)
+            try Self.atomicWrite(
+                data: data,
+                to: snapshotDir.appendingPathComponent("config.json"),
+                mode: 0o644
+            )
+        }
+        if hasCredentials {
+            let data = try Data(contentsOf: credentialsFileURL)
+            try Self.atomicWrite(
+                data: data,
+                to: snapshotDir.appendingPathComponent("credentials.json"),
+                mode: 0o600
+            )
+        }
+
+        let limit = max(1, maxSnapshots)
+        let snapshots = listBackupSnapshots()
+        if snapshots.count > limit {
+            for obsolete in snapshots.dropFirst(limit) {
+                try? fm.removeItem(at: obsolete)
+            }
+        }
+
+        return snapshotDir
+    }
+
+    /// Returns existing backup snapshot directories sorted newest-first.
+    public func listBackupSnapshots() -> [URL] {
+        let fm = FileManager.default
+        guard let entries = try? fm.contentsOfDirectory(
+            at: backupsDirectoryURL,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return []
+        }
+        return entries
+            .filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }
+            .sorted { $0.lastPathComponent > $1.lastPathComponent }
+    }
+
+    public static func writeExportFile(data: Data, to destinationURL: URL, mode: mode_t = 0o644) throws {
+        try atomicWrite(data: data, to: destinationURL, mode: mode)
     }
 
     public func loadConfig() throws -> RelayPersistedConfig {
@@ -75,7 +147,7 @@ public struct RelayConfigStore: Sendable {
         return decoder
     }
 
-    private func atomicWrite(data: Data, to destinationURL: URL, mode: mode_t) throws {
+    private static func atomicWrite(data: Data, to destinationURL: URL, mode: mode_t) throws {
         let directory = destinationURL.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
 

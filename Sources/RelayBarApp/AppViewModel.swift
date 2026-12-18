@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import Observation
 import RelayCore
+import UniformTypeIdentifiers
 
 enum MainWindowTab: String, CaseIterable, Identifiable, Sendable {
     case overview
@@ -41,6 +42,26 @@ enum MainWindowTab: String, CaseIterable, Identifiable, Sendable {
 struct InlineBannerMessage: Equatable, Sendable {
     let text: String
     let isError: Bool
+}
+
+enum ConfigTransferSheetRequest: Identifiable {
+    case export
+    case importPreview(sourceURL: URL, preview: RelayConfigImportPreview)
+
+    var id: String {
+        switch self {
+        case .export:
+            return "config-export"
+        case .importPreview(let url, _):
+            return "config-import-\(url.path)"
+        }
+    }
+}
+
+enum ConfigImportApplyOutcome: Equatable, Sendable {
+    case applied(warnings: [RelayConfigImportWarning])
+    case portConflict(attemptedPort: Int)
+    case failed(String)
 }
 
 @MainActor
@@ -93,6 +114,8 @@ final class AppViewModel {
     var isTogglingGateway: Bool = false
     var isRefreshingQuota: Bool = false
     var isApplyingSettings: Bool = false
+    var isImportingConfiguration: Bool = false
+    var activeTransferSheet: ConfigTransferSheetRequest?
     var justCopiedBaseURL: Bool = false
     var justCopiedSnippet: Bool = false
     var justCopiedToken: Bool = false
@@ -1376,5 +1399,193 @@ final class AppViewModel {
                 self.showBanner("Clear failed: \(error.localizedDescription)", isError: true, target: .settings)
             }
         }
+    }
+
+    // MARK: - Configuration Export & Import
+
+    func presentExportConfiguration() {
+        selectedTab = .settings
+        activeTransferSheet = .export
+    }
+
+    func presentImportConfiguration() {
+        selectedTab = .settings
+        let panel = NSOpenPanel()
+        panel.title = "Import RelayBar Configuration"
+        panel.message = "Choose a RelayBar configuration export or config.json file."
+        panel.allowedContentTypes = [.json]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+
+        guard panel.runModal() == .OK, let url = panel.url else {
+            return
+        }
+        beginImportFromFile(url)
+    }
+
+    func beginImportFromFile(_ url: URL) {
+        do {
+            let data = try Data(contentsOf: url)
+            let preview = try RelayConfigTransfer.parseImportData(data)
+            activeTransferSheet = .importPreview(sourceURL: url, preview: preview)
+        } catch {
+            showBanner("Import failed: \(error.localizedDescription)", isError: true, target: .settings)
+        }
+    }
+
+    func suggestedExportFilename(now: Date = Date()) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd"
+        return "relaybar-config-\(formatter.string(from: now)).json"
+    }
+
+    func exportConfiguration(
+        sections: Set<RelayConfigSection>,
+        includeCredentials: Bool,
+        passphrase: String?,
+        to destinationURL: URL
+    ) throws -> RelayConfigExportBundle {
+        let bundle = try RelayConfigTransfer.exportBundle(
+            config: persistedConfig,
+            credentials: includeCredentials ? credentials : nil,
+            sections: sections,
+            includeCredentials: includeCredentials,
+            passphrase: passphrase,
+            appVersion: snapshot.version
+        )
+        let data = try RelayConfigTransfer.encodeBundle(bundle)
+        let fileMode: mode_t = (bundle.encryptedCredentials != nil) ? 0o600 : 0o644
+        try RelayConfigStore.writeExportFile(data: data, to: destinationURL, mode: fileMode)
+
+        let credNote = bundle.encryptedCredentials != nil ? " · encrypted credentials" : ""
+        showBanner(
+            "Exported \(sections.count) section\(sections.count == 1 ? "" : "s")\(credNote)",
+            isError: false,
+            target: .settings
+        )
+        return bundle
+    }
+
+    func applyImportedConfiguration(
+        preview: RelayConfigImportPreview,
+        options: RelayConfigImportOptions
+    ) async -> ConfigImportApplyOutcome {
+        isImportingConfiguration = true
+        defer { isImportingConfiguration = false }
+
+        let resolution: RelayConfigImportResolution
+        do {
+            resolution = try RelayConfigTransfer.resolveImport(
+                preview: preview,
+                currentConfig: persistedConfig,
+                currentCredentials: credentials,
+                options: options
+            )
+        } catch {
+            return .failed(error.localizedDescription)
+        }
+
+        #if DEBUG
+        if isDemoMode {
+            persistedConfig = resolution.persistedConfig
+            credentials = resolution.credentials
+            pruneStaleConnectivityResults(for: resolution.appliedSections)
+            if snapshot.isRunning {
+                snapshot = RelayStatusSnapshot(
+                    isRunning: snapshot.isRunning,
+                    host: resolution.persistedConfig.host,
+                    port: resolution.persistedConfig.port,
+                    version: snapshot.version,
+                    generatedAt: Date(),
+                    inFlightRequests: snapshot.inFlightRequests,
+                    recentRequests: snapshot.recentRequests,
+                    todaySummary: snapshot.todaySummary,
+                    accountHealth: snapshot.accountHealth,
+                    activeChatGPTAccountID: resolution.persistedConfig.selectedChatGPTAccountID,
+                    chatGPTQuotas: snapshot.chatGPTQuotas
+                )
+            }
+            showImportSuccessBanner(resolution: resolution, boundPort: snapshot.port)
+            onStatusChange?()
+            return .applied(warnings: resolution.warnings)
+        }
+        #endif
+
+        // Create pre-import backup snapshot before modifying live persisted config.
+        let store = RelayConfigStore(dataDirectory: URL(fileURLWithPath: dataDirectoryPath, isDirectory: true))
+        do {
+            _ = try store.createBackupSnapshot()
+        } catch {
+            return .failed("Backup before import failed: \(error.localizedDescription)")
+        }
+
+        do {
+            let bound = try await gateway.applyConfiguration(
+                persisted: resolution.persistedConfig,
+                credentials: resolution.credentials
+            )
+            let latestConfig = await gateway.currentConfig()
+            persistedConfig = latestConfig.persistedConfig
+            credentials = latestConfig.credentials
+            pruneStaleConnectivityResults(for: resolution.appliedSections)
+
+            let updatedSnapshot = await gateway.statusSnapshot(recentLimit: 20)
+            applySnapshot(updatedSnapshot)
+
+            if isRunning,
+               resolution.appliedSections.contains(.chatGPTAccounts),
+               persistedConfig.chatGPTAccounts.contains(where: \.isEnabled)
+            {
+                let gateway = self.gateway
+                Task {
+                    await gateway.refreshChatGPTQuotas()
+                }
+            }
+
+            showImportSuccessBanner(resolution: resolution, boundPort: bound?.port)
+            return .applied(warnings: resolution.warnings)
+        } catch let error as RelayGatewayError {
+            switch error {
+            case .failedToBindPort:
+                return .portConflict(attemptedPort: resolution.persistedConfig.port)
+            case .invalidPort(let port):
+                return .failed("Invalid port \(port) (use 1–65535)")
+            case .alreadyRunning:
+                return .failed("Gateway is already running")
+            }
+        } catch {
+            return .failed(error.localizedDescription)
+        }
+    }
+
+    private func pruneStaleConnectivityResults(for appliedSections: Set<RelayConfigSection>) {
+        if appliedSections.contains(.chatGPTAccounts) {
+            connectivityResults = connectivityResults.filter { !$0.key.hasPrefix("\(UpstreamType.chatGPT.rawValue):") }
+        }
+        if appliedSections.contains(.openAIAccounts) {
+            connectivityResults = connectivityResults.filter { !$0.key.hasPrefix("\(UpstreamType.openAI.rawValue):") }
+        }
+        if appliedSections.contains(.bailianAccounts) {
+            connectivityResults = connectivityResults.filter { !$0.key.hasPrefix("\(UpstreamType.bailian.rawValue):") }
+        }
+    }
+
+    private func showImportSuccessBanner(resolution: RelayConfigImportResolution, boundPort: Int?) {
+        let sectionCount = resolution.appliedSections.count
+        var parts: [String] = [
+            "Imported \(sectionCount) section\(sectionCount == 1 ? "" : "s")"
+        ]
+        if resolution.didImportCredentials {
+            parts.append("credentials restored")
+        }
+        if let boundPort {
+            parts.append(":\(boundPort)")
+        }
+        if !resolution.warnings.isEmpty {
+            parts.append("\(resolution.warnings.count) warning\(resolution.warnings.count == 1 ? "" : "s")")
+        }
+        showBanner(parts.joined(separator: " · "), isError: false, target: .settings)
     }
 }
