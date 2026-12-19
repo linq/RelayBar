@@ -395,31 +395,36 @@ struct RelayLiveConfigAndToolsIntegrationTests {
         #expect(oaGoodResult.isReachable == true)
         #expect(oaGoodResult.statusCode == 200)
         #expect(oaGoodResult.detail.contains("2"))
+        #expect(oaGoodResult.discoveredModels == ["gpt-4.1", "o4-mini"])
 
         // OpenAI auth failure redacts API key
         let oaBadResult = await gateway.testAccountConnectivity(upstreamType: .openAI, accountID: "oa-bad")
         #expect(oaBadResult.isReachable == false)
         #expect(oaBadResult.statusCode == 401)
         #expect(!oaBadResult.detail.contains("sk-openai-bad-secret"))
+        #expect(oaBadResult.discoveredModels.isEmpty)
 
         // Bailian full connectivity (OpenAI + Anthropic probes)
         let blGoodResult = await gateway.testAccountConnectivity(upstreamType: .bailian, accountID: "bl-good")
         #expect(blGoodResult.isReachable == true)
         #expect(blGoodResult.probes.count == 2)
         #expect(blGoodResult.probes.allSatisfy { $0.isReachable })
+        #expect(blGoodResult.discoveredModels == ["qwen3-coder-plus"])
 
-        // Bailian partial failure (Anthropic 401) reports failing probe & redacts secret
+        // Bailian partial failure (Anthropic 401) reports failing probe, redacts secret, and still surfaces OpenAI discovered models
         let blHalfResult = await gateway.testAccountConnectivity(upstreamType: .bailian, accountID: "bl-half")
         #expect(blHalfResult.isReachable == false)
         #expect(blHalfResult.probes.count == 2)
         #expect(blHalfResult.probes.first(where: { $0.label == "OpenAI" })?.isReachable == true)
         #expect(blHalfResult.probes.first(where: { $0.label == "Anthropic" })?.statusCode == 401)
         #expect(!blHalfResult.detail.contains("sk-bailian-half"))
+        #expect(blHalfResult.discoveredModels == ["qwen3-coder-plus"])
 
         // ChatGPT 401 triggers token refresh, succeeds on retry, and syncs quota snapshot
         let cgptResult = await gateway.testAccountConnectivity(upstreamType: .chatGPT, accountID: "cgpt-1")
         #expect(cgptResult.isReachable == true)
         #expect(cgptResult.statusCode == 200)
+        #expect(cgptResult.discoveredModels.isEmpty)
         let quotas = await gateway.chatGPTQuotaSnapshots()
         let synced = try #require(quotas.first(where: { $0.accountID == "cgpt-1" }))
         #expect(synced.fiveHourRemainingPercent == 82)
@@ -433,6 +438,243 @@ struct RelayLiveConfigAndToolsIntegrationTests {
         )
         #expect(draftResult.isReachable == true)
         #expect(draftResult.statusCode == 200)
+        #expect(draftResult.discoveredModels == ["gpt-4.1", "o4-mini"])
+    }
+
+    @Test("Upstream model fetcher retrieves sorted deduplicated models for OpenAI, Bailian, and ChatGPT Codex, handles errors and 401 refresh, and populates local /v1/models after saving")
+    func upstreamModelFetcherAndLocalModelsIntegration() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("relaybar-fetch-models-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let baseTime = Date(timeIntervalSince1970: 1_760_200_000)
+        let clock = ManualClock(initialDate: baseTime)
+
+        let openAIStub = StubHTTPServer { req, writer in
+            let auth = req.headers.first { $0.0.lowercased() == "authorization" }?.1
+            switch (req.uri, auth) {
+            case ("/v1/models", "Bearer sk-oa-models-ok"):
+                let body = #"{"object":"list","data":[{"id":"o4-mini"},{"id":"gpt-4.1"},{"id":"gpt-4.1"},{"id":" gpt-5 "},{"id":""}]}"#
+                try await writer.send(status: .ok, headers: [("Content-Type", "application/json")], body: Data(body.utf8))
+            case ("/v1/models", "Bearer sk-oa-models-empty"):
+                let body = #"{"object":"list","data":[]}"#
+                try await writer.send(status: .ok, headers: [("Content-Type", "application/json")], body: Data(body.utf8))
+            case ("/v1/models", "Bearer sk-oa-models-html"):
+                let body = "<html><body>Not JSON</body></html>"
+                try await writer.send(status: .ok, headers: [("Content-Type", "text/html")], body: Data(body.utf8))
+            default:
+                let body = #"{"error":{"message":"Unauthorized key sk-oa-secret-leak"}}"#
+                try await writer.send(status: .unauthorized, headers: [("Content-Type", "application/json")], body: Data(body.utf8))
+            }
+        }
+
+        let bailianStub = StubHTTPServer { req, writer in
+            if req.uri == "/compatible-mode/v1/models" {
+                let auth = req.headers.first { $0.0.lowercased() == "authorization" }?.1
+                if auth == "Bearer sk-bl-models-ok" {
+                    let body = #"{"object":"list","data":[{"id":"qwen3-max"},{"id":"qwen3-coder-plus"},{"id":"glm-4.7"}]}"#
+                    try await writer.send(status: .ok, headers: [("Content-Type", "application/json")], body: Data(body.utf8))
+                    return
+                }
+            }
+            try await writer.send(status: .unauthorized, headers: [("Content-Type", "application/json")], body: Data(#"{"error":"unauthorized"}"#.utf8))
+        }
+
+        let chatGPTStub = StubHTTPServer { req, writer in
+            if req.uri == "/oauth/token" {
+                let body = #"{"access_token":"cgpt-models-fresh","refresh_token":"cgpt-models-refresh-2","expires_in":3600}"#
+                try await writer.send(status: .ok, headers: [("Content-Type", "application/json")], body: Data(body.utf8))
+                return
+            }
+            if req.uri.hasPrefix("/backend-api/codex/models?client_version=") {
+                let auth = req.headers.first { $0.0.lowercased() == "authorization" }?.1
+                let acct = req.headers.first { $0.0.lowercased() == "chatgpt-account-id" }?.1
+                let orig = req.headers.first { $0.0.lowercased() == "originator" }?.1
+                if auth == "Bearer cgpt-models-fresh" && acct == "org-codex-1" && orig == ChatGPTCodexAdapter.defaultOriginator {
+                    let body = """
+                    {"models":[
+                      {"slug":"gpt-5.6-luna","visibility":"list","priority":12},
+                      {"slug":"gpt-reserve","visibility":"hide","priority":4},
+                      {"slug":"gpt-6.3-astra","visibility":"list","priority":1},
+                      {"slug":"codex-auto-review","visibility":"hide","priority":13},
+                      {"slug":"gpt-6.2-sol","visibility":"list","priority":3}
+                    ]}
+                    """
+                    try await writer.send(status: .ok, headers: [("Content-Type", "application/json")], body: Data(body.utf8))
+                } else {
+                    try await writer.send(status: .unauthorized, headers: [("Content-Type", "application/json")], body: Data(#"{"detail":"token expired"}"#.utf8))
+                }
+                return
+            }
+            try await writer.send(status: .notFound, headers: [], body: Data())
+        }
+
+        try await openAIStub.start()
+        try await bailianStub.start()
+        try await chatGPTStub.start()
+        defer {
+            Task {
+                try? await openAIStub.stop()
+                try? await bailianStub.stop()
+                try? await chatGPTStub.stop()
+            }
+        }
+
+        let sessionConfig = URLSessionConfiguration.ephemeral
+        sessionConfig.connectionProxyDictionary = [:]
+
+        let chatGPTAccount = ChatGPTAccountConfig(
+            id: "cgpt-fetch",
+            displayName: "Codex Account",
+            baseURL: chatGPTStub.baseURL.appendingPathComponent("backend-api/codex")
+        )
+        let initialConfig = RelayGatewayConfig(
+            persisted: RelayPersistedConfig(
+                host: "127.0.0.1",
+                port: 0,
+                defaultProxyMode: .direct,
+                chatGPTAccounts: [chatGPTAccount]
+            ),
+            credentials: RelayCredentials(
+                chatGPTTokens: [
+                    "cgpt-fetch": ChatGPTOAuthCredential(
+                        accessToken: "cgpt-models-stale",
+                        refreshToken: "cgpt-models-refresh-1",
+                        accountID: "org-codex-1",
+                        expiresAt: baseTime.addingTimeInterval(3600)
+                    )
+                ]
+            ),
+            chatGPTOAuth: ChatGPTOAuthConfiguration(issuerURL: chatGPTStub.baseURL, callbackPort: 0),
+            dataDirectory: tempDir
+        )
+        let gateway = RelayGateway(config: initialConfig, clock: clock, urlSessionConfiguration: sessionConfig)
+        let address = try await gateway.start()
+        let client = Self.makeDirectSession()
+        defer {
+            client.invalidateAndCancel()
+            Task { try? await gateway.stop() }
+        }
+
+        // 1. OpenAI draft fetch deduplicates, trims, and sorts models (also works with trailing /v1 baseURL)
+        let openAIBaseWithV1 = openAIStub.baseURL.appendingPathComponent("v1")
+        let openAIFetch = await gateway.fetchUpstreamModels(
+            .openAI(
+                account: OpenAIAccountConfig(id: "oa-fetch", baseURL: openAIBaseWithV1),
+                apiKey: "sk-oa-models-ok"
+            )
+        )
+        #expect(openAIFetch.isSuccess == true)
+        #expect(openAIFetch.statusCode == 200)
+        #expect(openAIFetch.models == ["gpt-4.1", "gpt-5", "o4-mini"])
+
+        // 2. Bailian draft fetch queries /compatible-mode/v1/models only (never touches Anthropic count_tokens)
+        let bailianFetch = await gateway.fetchUpstreamModels(
+            .bailian(
+                account: BailianAccountConfig(id: "bl-fetch", baseURL: bailianStub.baseURL),
+                apiKey: "sk-bl-models-ok"
+            )
+        )
+        #expect(bailianFetch.isSuccess == true)
+        #expect(bailianFetch.models == ["glm-4.7", "qwen3-coder-plus", "qwen3-max"])
+        #expect(bailianStub.recordedRequests.count == 1)
+        #expect(bailianStub.recordedRequests.first?.uri == "/compatible-mode/v1/models")
+
+        // 3. Empty data array is still a valid 200 response
+        let emptyFetch = await gateway.fetchUpstreamModels(
+            .openAI(
+                account: OpenAIAccountConfig(id: "oa-empty", baseURL: openAIStub.baseURL),
+                apiKey: "sk-oa-models-empty"
+            )
+        )
+        #expect(emptyFetch.isSuccess == true)
+        #expect(emptyFetch.models.isEmpty)
+
+        // 4. Non-JSON 200 body fails cleanly
+        let invalidBodyFetch = await gateway.fetchUpstreamModels(
+            .openAI(
+                account: OpenAIAccountConfig(id: "oa-html", baseURL: openAIStub.baseURL),
+                apiKey: "sk-oa-models-html"
+            )
+        )
+        #expect(invalidBodyFetch.isSuccess == false)
+        #expect(invalidBodyFetch.models.isEmpty)
+
+        // 5. Auth failure redacts API key
+        let unauthFetch = await gateway.fetchUpstreamModels(
+            .openAI(
+                account: OpenAIAccountConfig(id: "oa-bad", baseURL: openAIStub.baseURL),
+                apiKey: "sk-oa-secret-leak"
+            )
+        )
+        #expect(unauthFetch.isSuccess == false)
+        #expect(unauthFetch.statusCode == 401)
+        #expect(!unauthFetch.detail.contains("sk-oa-secret-leak"))
+
+        // 6. ChatGPT Codex fetch refreshes 401 token, queries /models?client_version=..., filters hidden slugs, and orders by priority
+        let chatGPTFetch = await gateway.fetchUpstreamModels(
+            .chatGPT(
+                account: chatGPTAccount,
+                credential: ChatGPTOAuthCredential(
+                    accessToken: "cgpt-models-stale",
+                    refreshToken: "cgpt-models-refresh-1",
+                    accountID: "org-codex-1"
+                )
+            )
+        )
+        #expect(chatGPTFetch.isSuccess == true)
+        #expect(chatGPTFetch.statusCode == 200)
+        #expect(chatGPTFetch.models == ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-5.6-luna"])
+
+        // Missing token fails cleanly
+        let missingTokenFetch = await gateway.fetchUpstreamModels(
+            .chatGPT(
+                account: ChatGPTAccountConfig(id: "cgpt-unregistered", baseURL: chatGPTStub.baseURL.appendingPathComponent("backend-api/codex")),
+                credential: ChatGPTOAuthCredential(accessToken: "")
+            )
+        )
+        #expect(missingTokenFetch.isSuccess == false)
+        #expect(missingTokenFetch.models.isEmpty)
+
+        // 7. Saving selected fetched models into account config makes them immediately visible on local GET /v1/models and GET /chatgpt/v1/models
+        let selectedOpenAIModels = Array(openAIFetch.models.prefix(2)) // ["gpt-4.1", "gpt-5"]
+        var updatedPersisted = await gateway.currentConfig().persistedConfig
+        updatedPersisted.openAIAccounts = [
+            OpenAIAccountConfig(
+                id: "oa-fetch",
+                displayName: "Fetched OpenAI",
+                baseURL: openAIStub.baseURL,
+                models: selectedOpenAIModels
+            )
+        ]
+        updatedPersisted.bailianAccounts = [
+            BailianAccountConfig(
+                id: "bl-fetch",
+                displayName: "Fetched Bailian",
+                baseURL: bailianStub.baseURL,
+                models: bailianFetch.models
+            )
+        ]
+        var updatedChatGPT = chatGPTAccount
+        updatedChatGPT.models = chatGPTFetch.models
+        updatedPersisted.chatGPTAccounts = [updatedChatGPT]
+        var updatedCredentials = await gateway.currentConfig().credentials
+        updatedCredentials.openAIAPIKeys["oa-fetch"] = "sk-oa-models-ok"
+        updatedCredentials.bailianAPIKeys["bl-fetch"] = "sk-bl-models-ok"
+        try await gateway.applyConfiguration(persisted: updatedPersisted, credentials: updatedCredentials)
+
+        let (modelsData, modelsResp) = try await client.data(from: address.baseURL.appendingPathComponent("v1/models"))
+        #expect((modelsResp as? HTTPURLResponse)?.statusCode == 200)
+        let modelsJSON = try #require(JSONSerialization.jsonObject(with: modelsData) as? [String: Any])
+        let modelIDs = Set((modelsJSON["data"] as? [[String: Any]] ?? []).compactMap { $0["id"] as? String })
+        #expect(modelIDs == Set(["gpt-4.1", "gpt-5", "glm-4.7", "qwen3-coder-plus", "qwen3-max", "gpt-6.3-astra", "gpt-6.2-sol", "gpt-5.6-luna"]))
+
+        let (cgptModelsData, cgptModelsResp) = try await client.data(from: URL(string: "\(address.baseURL.absoluteString)/chatgpt/v1/models")!)
+        #expect((cgptModelsResp as? HTTPURLResponse)?.statusCode == 200)
+        let cgptModelsJSON = try #require(JSONSerialization.jsonObject(with: cgptModelsData) as? [String: Any])
+        let cgptModelIDs = Set((cgptModelsJSON["data"] as? [[String: Any]] ?? []).compactMap { $0["id"] as? String })
+        #expect(cgptModelIDs == Set(["gpt-6.3-astra", "gpt-6.2-sol", "gpt-5.6-luna"]))
     }
 
     @Test("Client config snippet builders produce pure Codex CLI, Claude Code, and generic OpenAI snippets and token generator produces unique URL-safe tokens")

@@ -323,35 +323,37 @@ public actor RelayGateway {
         healthRegistry.clearCooldown(upstreamType: upstreamType, accountID: accountID)
     }
 
+    private func resolveConnectivityTarget(
+        upstreamType: UpstreamType,
+        accountID: String,
+        in current: RelayGatewayConfig
+    ) -> ConnectivityTestTarget? {
+        switch upstreamType {
+        case .openAI:
+            guard let account = current.openAIAccounts.first(where: { $0.id == accountID }) else {
+                return nil
+            }
+            return .openAI(account: account, apiKey: current.credentials.openAIAPIKeys[accountID] ?? "")
+        case .bailian:
+            guard let account = current.bailianAccounts.first(where: { $0.id == accountID }) else {
+                return nil
+            }
+            return .bailian(account: account, apiKey: current.credentials.bailianAPIKeys[accountID] ?? "")
+        case .chatGPT:
+            guard let account = current.chatGPTAccounts.first(where: { $0.id == accountID }) else {
+                return nil
+            }
+            let cred = current.credentials.chatGPTTokens[accountID] ?? ChatGPTOAuthCredential(accessToken: "")
+            return .chatGPT(account: account, credential: cred)
+        }
+    }
+
     public func testAccountConnectivity(
         upstreamType: UpstreamType,
         accountID: String
     ) async -> UpstreamConnectivityResult {
         let current = configBox.current
-        let target: ConnectivityTestTarget?
-        switch upstreamType {
-        case .openAI:
-            if let account = current.openAIAccounts.first(where: { $0.id == accountID }) {
-                target = .openAI(account: account, apiKey: current.credentials.openAIAPIKeys[accountID] ?? "")
-            } else {
-                target = nil
-            }
-        case .bailian:
-            if let account = current.bailianAccounts.first(where: { $0.id == accountID }) {
-                target = .bailian(account: account, apiKey: current.credentials.bailianAPIKeys[accountID] ?? "")
-            } else {
-                target = nil
-            }
-        case .chatGPT:
-            if let account = current.chatGPTAccounts.first(where: { $0.id == accountID }) {
-                let cred = current.credentials.chatGPTTokens[accountID] ?? ChatGPTOAuthCredential(accessToken: "")
-                target = .chatGPT(account: account, credential: cred)
-            } else {
-                target = nil
-            }
-        }
-
-        guard let target else {
+        guard let target = resolveConnectivityTarget(upstreamType: upstreamType, accountID: accountID, in: current) else {
             return UpstreamConnectivityResult(
                 upstreamType: upstreamType,
                 accountID: accountID,
@@ -389,6 +391,50 @@ public actor RelayGateway {
             tokenManager: tokenManager,
             quotaRegistry: quotaRegistry,
             clock: clock,
+            isRegisteredAccount: isRegistered
+        )
+    }
+
+    public func fetchUpstreamModels(
+        upstreamType: UpstreamType,
+        accountID: String
+    ) async -> UpstreamModelsFetchResult {
+        let current = configBox.current
+        guard let target = resolveConnectivityTarget(upstreamType: upstreamType, accountID: accountID, in: current) else {
+            return UpstreamModelsFetchResult(
+                upstreamType: upstreamType,
+                accountID: accountID,
+                isSuccess: false,
+                statusCode: nil,
+                latencyMs: 0,
+                models: [],
+                detail: "Account not found"
+            )
+        }
+
+        return await UpstreamConnectivityTester.fetchModels(
+            target: target,
+            config: current,
+            baseSessionConfiguration: urlSessionConfiguration ?? URLSessionConfiguration.default,
+            tokenManager: tokenManager,
+            isRegisteredAccount: true
+        )
+    }
+
+    public func fetchUpstreamModels(_ target: ConnectivityTestTarget) async -> UpstreamModelsFetchResult {
+        let current = configBox.current
+        let isRegistered: Bool
+        switch target {
+        case .chatGPT(let account, _):
+            isRegistered = current.chatGPTAccounts.contains(where: { $0.id == account.id })
+        case .openAI, .bailian:
+            isRegistered = false
+        }
+        return await UpstreamConnectivityTester.fetchModels(
+            target: target,
+            config: current,
+            baseSessionConfiguration: urlSessionConfiguration ?? URLSessionConfiguration.default,
+            tokenManager: tokenManager,
             isRegisteredAccount: isRegistered
         )
     }

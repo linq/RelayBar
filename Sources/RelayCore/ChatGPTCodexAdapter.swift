@@ -2,6 +2,60 @@ import Foundation
 
 public enum ChatGPTCodexAdapter {
     public static let defaultOriginator = "codex_cli_rs"
+    public static let defaultClientVersion = "0.177.4"
+
+    public static var defaultModelsCacheFileURL: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".codex", isDirectory: true)
+            .appendingPathComponent("models_cache.json")
+    }
+
+    /// Reads `client_version` from local Codex CLI cache if available, falling back to `defaultClientVersion`.
+    public static func resolvedClientVersion(
+        modelsCacheURL: URL = defaultModelsCacheFileURL
+    ) -> String {
+        guard let data = try? Data(contentsOf: modelsCacheURL),
+              let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let rawVersion = root["client_version"] as? String
+        else {
+            return defaultClientVersion
+        }
+        let trimmed = rawVersion.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? defaultClientVersion : trimmed
+    }
+
+    /// Resolves the Codex models catalog endpoint (`https://chatgpt.com/backend-api/codex/models?client_version=...`).
+    public static func resolveModelsURL(
+        baseURL: URL,
+        clientVersion: String? = nil
+    ) -> URL? {
+        guard var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else {
+            return nil
+        }
+        var path = components.path
+        while path.hasSuffix("/") {
+            path.removeLast()
+        }
+        if path.hasSuffix("/responses") {
+            path = String(path.dropLast("/responses".count))
+        }
+        if !path.hasSuffix("/models") {
+            path += "/models"
+        }
+        components.path = path
+
+        let effectiveVersion = {
+            let trimmed = (clientVersion ?? resolvedClientVersion()).trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? defaultClientVersion : trimmed
+        }()
+        var queryItems = components.queryItems ?? []
+        if !queryItems.contains(where: { $0.name == "client_version" }) {
+            queryItems.append(URLQueryItem(name: "client_version", value: effectiveVersion))
+        }
+        components.queryItems = queryItems
+        components.fragment = nil
+        return components.url
+    }
 
     /// Resolves the Codex HTTP Responses URL from a ChatGPT account baseURL
     /// (default `https://chatgpt.com/backend-api/codex`) and a local forwarded URI

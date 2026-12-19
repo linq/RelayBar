@@ -1054,17 +1054,71 @@ final class AppViewModel {
         #if DEBUG
         if isDemoMode {
             try? await Task.sleep(for: .milliseconds(250))
+            let demoModels: [String]
+            switch target.upstreamType {
+            case .openAI:
+                demoModels = ["gpt-4.1", "gpt-4.1-mini", "gpt-5", "o4-mini"]
+            case .bailian:
+                demoModels = ["glm-4.7", "qwen3-coder-plus", "qwen3-max"]
+            case .chatGPT:
+                demoModels = []
+            }
             return UpstreamConnectivityResult(
                 upstreamType: target.upstreamType,
                 accountID: target.accountID,
                 isReachable: true,
                 statusCode: 200,
                 latencyMs: 88,
-                detail: "Connected (HTTP 200)"
+                detail: demoModels.isEmpty ? "Connected (HTTP 200)" : "Connected (HTTP 200 · \(demoModels.count) models)",
+                discoveredModels: demoModels
             )
         }
         #endif
         return await gateway.testAccountConnectivity(target)
+    }
+
+    func fetchDraftModels(_ target: ConnectivityTestTarget) async -> UpstreamModelsFetchResult {
+        #if DEBUG
+        if isDemoMode {
+            try? await Task.sleep(for: .milliseconds(220))
+            switch target.upstreamType {
+            case .openAI:
+                let models = ["gpt-4.1", "gpt-4.1-mini", "gpt-5", "o4-mini"]
+                return UpstreamModelsFetchResult(
+                    upstreamType: .openAI,
+                    accountID: target.accountID,
+                    isSuccess: true,
+                    statusCode: 200,
+                    latencyMs: 76,
+                    models: models,
+                    detail: "Fetched \(models.count) models (HTTP 200)"
+                )
+            case .bailian:
+                let models = ["glm-4.7", "qwen3-coder-plus", "qwen3-max"]
+                return UpstreamModelsFetchResult(
+                    upstreamType: .bailian,
+                    accountID: target.accountID,
+                    isSuccess: true,
+                    statusCode: 200,
+                    latencyMs: 84,
+                    models: models,
+                    detail: "Fetched \(models.count) models (HTTP 200)"
+                )
+            case .chatGPT:
+                let models = ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-5.3-codex"]
+                return UpstreamModelsFetchResult(
+                    upstreamType: .chatGPT,
+                    accountID: target.accountID,
+                    isSuccess: true,
+                    statusCode: 200,
+                    latencyMs: 92,
+                    models: models,
+                    detail: "Fetched \(models.count) models (HTTP 200)"
+                )
+            }
+        }
+        #endif
+        return await gateway.fetchUpstreamModels(target)
     }
 
     // MARK: - ChatGPT OAuth & Codex Import

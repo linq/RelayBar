@@ -1128,6 +1128,60 @@ struct ProvidersRoutingPageView: View {
     }
 }
 
+// MARK: - Account Models Editor Helper
+
+enum AccountModelsEditorHelper {
+    static func parse(_ text: String) -> [String] {
+        var seen = Set<String>()
+        var result: [String] = []
+        for token in text.components(separatedBy: CharacterSet(charactersIn: ",\n")) {
+            let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, seen.insert(trimmed).inserted else { continue }
+            result.append(trimmed)
+        }
+        return result
+    }
+
+    static func format(_ models: [String]) -> String {
+        var seen = Set<String>()
+        var result: [String] = []
+        for model in models {
+            let trimmed = model.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, seen.insert(trimmed).inserted else { continue }
+            result.append(trimmed)
+        }
+        return result.joined(separator: ", ")
+    }
+
+    static func toggle(_ model: String, in text: String) -> String {
+        let trimmed = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return text }
+        var current = parse(text)
+        if let idx = current.firstIndex(of: trimmed) {
+            current.remove(at: idx)
+        } else {
+            current.append(trimmed)
+        }
+        return format(current)
+    }
+
+    static func addAll(_ candidates: [String], to text: String) -> String {
+        format(parse(text) + candidates)
+    }
+
+    static func removeAll(_ candidates: [String], from text: String) -> String {
+        let removalSet = Set(candidates)
+        let remaining = parse(text).filter { !removalSet.contains($0) }
+        return format(remaining)
+    }
+
+    static func filter(_ models: [String], query: String) -> [String] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return models }
+        return models.filter { $0.localizedCaseInsensitiveContains(trimmed) }
+    }
+}
+
 // MARK: - Account Add / Edit Sheet
 
 private struct AccountEditorSheet: View {
@@ -1147,6 +1201,11 @@ private struct AccountEditorSheet: View {
     @ViewState private var validationError: String? = nil
     @ViewState private var isTesting: Bool = false
     @ViewState private var testResult: UpstreamConnectivityResult? = nil
+    @ViewState private var isFetchingModels: Bool = false
+    @ViewState private var fetchedModels: [String] = []
+    @ViewState private var modelSearchQuery: String = ""
+    @ViewState private var fetchModelsError: String? = nil
+    @ViewState private var fetchModelsStatus: String? = nil
     @ViewState private var didInitialize: Bool = false
 
     var body: some View {
@@ -1242,10 +1301,44 @@ private struct AccountEditorSheet: View {
                     }
 
                     labeledField("Models (comma-separated, optional)", palette: palette) {
-                        TextField(modelsPlaceholder, text: $modelsText)
-                            .textFieldStyle(.plain)
-                            .font(.system(size: 11.5, design: .monospaced))
-                            .lunarFieldChrome(palette: palette)
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 6) {
+                                TextField(modelsPlaceholder, text: $modelsText)
+                                    .textFieldStyle(.plain)
+                                    .font(.system(size: 11.5, design: .monospaced))
+                                    .lunarFieldChrome(palette: palette)
+
+                                Button {
+                                    runFetchModels()
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        if isFetchingModels {
+                                            ProgressView().controlSize(.mini)
+                                        } else {
+                                            Image(systemName: "arrow.down.circle")
+                                                .font(.system(size: 10.5, weight: .semibold))
+                                        }
+                                        Text("Fetch")
+                                    }
+                                }
+                                .buttonStyle(LunarPillButtonStyle(tone: .neutral))
+                                .disabled(isFetchingModels || isTesting)
+                            }
+
+                            if let fetchModelsError {
+                                Text(fetchModelsError)
+                                    .font(LunarTypography.caption())
+                                    .foregroundStyle(palette.danger)
+                            } else if let fetchModelsStatus {
+                                Text(fetchModelsStatus)
+                                    .font(LunarTypography.caption())
+                                    .foregroundStyle(palette.textSecondary)
+                            }
+
+                            if !fetchedModels.isEmpty {
+                                fetchedModelsPicker(palette: palette)
+                            }
+                        }
                     }
 
                     labeledField("Proxy Override", palette: palette) {
@@ -1294,7 +1387,7 @@ private struct AccountEditorSheet: View {
                     }
                 }
                 .buttonStyle(LunarPillButtonStyle(tone: .neutral))
-                .disabled(isTesting)
+                .disabled(isTesting || isFetchingModels)
 
                 Spacer()
 
@@ -1310,7 +1403,7 @@ private struct AccountEditorSheet: View {
             }
         }
         .padding(20)
-        .frame(width: 440, height: 470)
+        .frame(width: 460, height: 500)
         .background(palette.canvas)
         .onAppear {
             guard !didInitialize else { return }
@@ -1385,10 +1478,133 @@ private struct AccountEditorSheet: View {
     }
 
     private func parsedModels() -> [String] {
-        modelsText
-            .split(separator: ",")
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
+        AccountModelsEditorHelper.parse(modelsText)
+    }
+
+    @ViewBuilder
+    private func fetchedModelsPicker(palette: LunarPalette) -> some View {
+        let selectedSet = Set(AccountModelsEditorHelper.parse(modelsText))
+        let visibleModels = AccountModelsEditorHelper.filter(fetchedModels, query: modelSearchQuery)
+        let selectedFetchedCount = fetchedModels.filter { selectedSet.contains($0) }.count
+        let canAddAny = visibleModels.contains { !selectedSet.contains($0) }
+        let canClearAny = visibleModels.contains { selectedSet.contains($0) }
+
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Text("\(selectedFetchedCount)/\(fetchedModels.count)")
+                    .font(LunarTypography.metricDigit(size: 10, weight: .semibold))
+                    .foregroundStyle(palette.textSecondary)
+
+                Spacer()
+
+                Button("Add All") {
+                    modelsText = AccountModelsEditorHelper.addAll(visibleModels, to: modelsText)
+                }
+                .buttonStyle(.plain)
+                .font(LunarTypography.caption())
+                .foregroundStyle(canAddAny ? palette.accentGoldText : palette.textTertiary)
+                .disabled(!canAddAny)
+
+                Button("Clear") {
+                    modelsText = AccountModelsEditorHelper.removeAll(visibleModels, from: modelsText)
+                }
+                .buttonStyle(.plain)
+                .font(LunarTypography.caption())
+                .foregroundStyle(canClearAny ? palette.textSecondary : palette.textTertiary)
+                .disabled(!canClearAny)
+
+                Button {
+                    fetchedModels = []
+                    modelSearchQuery = ""
+                    fetchModelsStatus = nil
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(palette.textTertiary)
+                }
+                .buttonStyle(.plain)
+            }
+
+            if fetchedModels.count > 6 {
+                HStack(spacing: 5) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 10))
+                        .foregroundStyle(palette.textTertiary)
+                    TextField("Filter models", text: $modelSearchQuery)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 11, design: .monospaced))
+                    if !modelSearchQuery.isEmpty {
+                        Button {
+                            modelSearchQuery = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 10))
+                                .foregroundStyle(palette.textTertiary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(palette.canvas)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(palette.hairline, lineWidth: 1)
+                )
+            }
+
+            if visibleModels.isEmpty {
+                Text("No matching models")
+                    .font(LunarTypography.caption())
+                    .foregroundStyle(palette.textTertiary)
+                    .padding(.vertical, 4)
+            } else {
+                ScrollView(.vertical, showsIndicators: true) {
+                    LazyVStack(alignment: .leading, spacing: 2) {
+                        ForEach(visibleModels, id: \.self) { model in
+                            let isSelected = selectedSet.contains(model)
+                            Button {
+                                modelsText = AccountModelsEditorHelper.toggle(model, in: modelsText)
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(isSelected ? palette.accentGoldText : palette.textTertiary)
+                                    Text(model)
+                                        .font(.system(size: 11, design: .monospaced))
+                                        .foregroundStyle(palette.textPrimary)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                    Spacer(minLength: 0)
+                                }
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 4)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .fill(isSelected ? palette.selectedRowFill : Color.clear)
+                                )
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                .frame(maxHeight: 132)
+            }
+        }
+        .padding(8)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(palette.insetFill)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(palette.hairline, lineWidth: 1)
+        )
     }
 
     private enum DraftBuildResult {
@@ -1496,6 +1712,36 @@ private struct AccountEditorSheet: View {
                 let result = await viewModel.testDraftConnectivity(target)
                 isTesting = false
                 testResult = result
+                if !result.discoveredModels.isEmpty {
+                    fetchedModels = result.discoveredModels
+                    fetchModelsError = nil
+                    fetchModelsStatus = nil
+                }
+            }
+        }
+    }
+
+    private func runFetchModels() {
+        validationError = nil
+        fetchModelsError = nil
+        fetchModelsStatus = nil
+        switch buildDraftTarget() {
+        case .failure(let msg):
+            validationError = msg
+        case .success(let target):
+            isFetchingModels = true
+            Task {
+                let result = await viewModel.fetchDraftModels(target)
+                isFetchingModels = false
+                if result.isSuccess {
+                    fetchedModels = result.models
+                    modelSearchQuery = ""
+                    if result.models.isEmpty {
+                        fetchModelsStatus = result.detail
+                    }
+                } else {
+                    fetchModelsError = result.detail
+                }
             }
         }
     }
