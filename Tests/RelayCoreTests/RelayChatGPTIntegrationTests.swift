@@ -1050,9 +1050,12 @@ struct RelayChatGPTIntegrationTests {
             #expect(decoded.activeChatGPTAccountID == "cg-two")
             #expect(decoded.chatGPTQuotas.count == 2)
 
-            // 3. Background polling increments automatically while awake.
+            // 3. Background polling increments automatically while awake (bounded wait for CI/parallel load).
             let countBeforeAwakeWait = usagePollCount.current
-            try await Task.sleep(for: .milliseconds(190))
+            let pollDeadline = Date().addingTimeInterval(1.5)
+            while usagePollCount.current <= countBeforeAwakeWait && Date() < pollDeadline {
+                try await Task.sleep(for: .milliseconds(25))
+            }
             let countAfterAwakeWait = usagePollCount.current
             #expect(countAfterAwakeWait > countBeforeAwakeWait)
 

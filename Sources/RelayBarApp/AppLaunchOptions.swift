@@ -27,6 +27,7 @@ enum DemoGatewayState: String, Sendable {
 struct AppLaunchOptions: Sendable {
     var appearanceOverride: AppearanceOverride?
     var dataDirectoryPath: String?
+    var cliUsageError: String?
     #if DEBUG
     var openPanelOnLaunch: Bool
     var openWindowOnLaunch: Bool
@@ -47,10 +48,12 @@ struct AppLaunchOptions: Sendable {
         demoGatewayState: DemoGatewayState = .active,
         exportIconSheetPath: String? = nil,
         exportSnapshotsDirectory: String? = nil,
-        dataDirectoryPath: String? = nil
+        dataDirectoryPath: String? = nil,
+        cliUsageError: String? = nil
     ) {
         self.appearanceOverride = appearanceOverride
         self.dataDirectoryPath = dataDirectoryPath
+        self.cliUsageError = cliUsageError
         self.openPanelOnLaunch = openPanelOnLaunch
         self.openWindowOnLaunch = openWindowOnLaunch
         self.initialWindowTab = initialWindowTab
@@ -63,10 +66,12 @@ struct AppLaunchOptions: Sendable {
     #else
     init(
         appearanceOverride: AppearanceOverride? = nil,
-        dataDirectoryPath: String? = nil
+        dataDirectoryPath: String? = nil,
+        cliUsageError: String? = nil
     ) {
         self.appearanceOverride = appearanceOverride
         self.dataDirectoryPath = dataDirectoryPath
+        self.cliUsageError = cliUsageError
     }
     #endif
 
@@ -79,6 +84,7 @@ struct AppLaunchOptions: Sendable {
             appearance = AppearanceOverride(rawValue: envAppearance)
         }
         var dataDirectoryPath: String? = environment["RELAYBAR_DATA_DIR"]
+        var cliUsageError: String?
 
         #if DEBUG
         var openPanel = environment["RELAYBAR_OPEN_PANEL"] == "1"
@@ -133,15 +139,22 @@ struct AppLaunchOptions: Sendable {
                     index += 1
                 }
             case "--export-icon-sheet":
-                if index + 1 < arguments.count {
+                if index + 1 < arguments.count, !arguments[index + 1].hasPrefix("-") {
                     exportIconSheetPath = arguments[index + 1]
                     index += 1
+                } else {
+                    cliUsageError = "error: --export-icon-sheet requires an output PNG path (e.g. swift run RelayBarApp -- --export-icon-sheet /tmp/icons.png)"
                 }
             case "--export-snapshots":
-                if index + 1 < arguments.count {
+                if index + 1 < arguments.count, !arguments[index + 1].hasPrefix("-") {
                     exportSnapshotsDirectory = arguments[index + 1]
                     index += 1
+                } else {
+                    cliUsageError = "error: --export-snapshots requires an output directory path (e.g. swift run RelayBarApp -- --export-snapshots /tmp/relaybar-snapshots)"
                 }
+            #else
+            case "--export-snapshots", "--export-icon-sheet":
+                cliUsageError = "error: \(arg) is only available in Debug builds"
             #endif
             default:
                 break
@@ -160,12 +173,14 @@ struct AppLaunchOptions: Sendable {
             demoGatewayState: demoState,
             exportIconSheetPath: exportIconSheetPath,
             exportSnapshotsDirectory: exportSnapshotsDirectory,
-            dataDirectoryPath: dataDirectoryPath
+            dataDirectoryPath: dataDirectoryPath,
+            cliUsageError: cliUsageError
         )
         #else
         return AppLaunchOptions(
             appearanceOverride: appearance,
-            dataDirectoryPath: dataDirectoryPath
+            dataDirectoryPath: dataDirectoryPath,
+            cliUsageError: cliUsageError
         )
         #endif
     }

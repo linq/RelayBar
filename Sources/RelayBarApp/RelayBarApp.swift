@@ -103,6 +103,11 @@ final class RelayBarAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if let usageError = options.cliUsageError {
+            fputs("\(usageError)\n", stderr)
+            exit(1)
+        }
+
         let panelController = VibrancyPanelController(
             viewModel: viewModel,
             onOpenMainWindow: { [weak self] tab in

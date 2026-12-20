@@ -230,4 +230,21 @@ struct MenuBarPanelShellTests {
         #expect(rate != nil)
         #expect(abs((rate ?? 0) - (8600.0 / 21000.0)) < 0.0001)
     }
+
+    @Test("AppLaunchOptions reports usage error when --export-snapshots omits output directory")
+    func exportSnapshotsMissingArgumentProducesCLIUsageError() {
+        let missing = AppLaunchOptions.parse(
+            arguments: ["RelayBarApp", "--export-snapshots"],
+            environment: [:]
+        )
+        #expect(missing.exportSnapshotsDirectory == nil)
+        #expect(missing.cliUsageError?.contains("--export-snapshots") == true)
+
+        let provided = AppLaunchOptions.parse(
+            arguments: ["RelayBarApp", "--export-snapshots", "/tmp/out"],
+            environment: [:]
+        )
+        #expect(provided.exportSnapshotsDirectory == "/tmp/out")
+        #expect(provided.cliUsageError == nil)
+    }
 }

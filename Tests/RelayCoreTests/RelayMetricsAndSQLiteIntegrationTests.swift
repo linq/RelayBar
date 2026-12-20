@@ -372,13 +372,18 @@ struct RelayMetricsAndSQLiteIntegrationTests {
         let leakedBasicCreds = "dXNlcjpzZWNyZXRwYXNz"
         let padding = String(repeating: "x", count: 700)
 
-        let upstreamConfig = URLSessionConfiguration.ephemeral
-        upstreamConfig.connectionProxyDictionary = [:]
-        upstreamConfig.timeoutIntervalForRequest = 0.20
+        let sharedDataDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("relaybar-failed-req-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: sharedDataDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: sharedDataDir) }
 
+        let clock = ManualClock(initialDate: Date(timeIntervalSince1970: 1_760_000_000))
+
+        // Phase 1: 429 and 500 under generous request timeout so parallel CPU load never causes spurious 504s.
         try await TestGatewayEnvironment.withEnvironment(
             openAIAPIKey: configuredUpstreamKey,
-            upstreamSessionConfiguration: upstreamConfig,
+            clock: clock,
+            dataDirectory: sharedDataDir,
             upstreamHandler: { recorded, writer in
                 let json = (try? JSONSerialization.jsonObject(with: recorded.body) as? [String: Any]) ?? [:]
                 let model = json["model"] as? String ?? ""
@@ -399,8 +404,6 @@ struct RelayMetricsAndSQLiteIntegrationTests {
                         headers: [("Content-Type", "text/plain")],
                         body: Data("{\"api_key\":\"\(leakedAPIKeyParam)\",\"Authorization\":\"Basic \(leakedBasicCreds)\"} failed with Bearer \(leakedOpenAIKey)".utf8)
                     )
-                case "trigger-timeout":
-                    try? await Task.sleep(for: .seconds(1.5))
                 default:
                     try await writer.send(status: .ok, body: Data("{}".utf8))
                 }
@@ -426,6 +429,23 @@ struct RelayMetricsAndSQLiteIntegrationTests {
             req500.httpBody = Data("{\"model\":\"trigger-500\",\"messages\":[]}".utf8)
             let (_, resp500) = try await env.clientSession.data(for: req500)
             #expect((resp500 as? HTTPURLResponse)?.statusCode == 500)
+        }
+
+        // Phase 2: dedicated short-timeout environment for deterministic 504 timeout verification.
+        let timeoutConfig = URLSessionConfiguration.ephemeral
+        timeoutConfig.connectionProxyDictionary = [:]
+        timeoutConfig.timeoutIntervalForRequest = 0.35
+
+        try await TestGatewayEnvironment.withEnvironment(
+            openAIAPIKey: configuredUpstreamKey,
+            clock: clock,
+            dataDirectory: sharedDataDir,
+            upstreamSessionConfiguration: timeoutConfig,
+            upstreamHandler: { _, _ in
+                try? await Task.sleep(for: .seconds(2.0))
+            }
+        ) { env in
+            let url = env.address.baseURL.appendingPathComponent("v1/chat/completions")
 
             // 3. Upstream network timeout -> 504
             var reqTimeout = URLRequest(url: url)
