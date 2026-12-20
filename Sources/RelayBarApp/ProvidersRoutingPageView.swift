@@ -228,7 +228,7 @@ struct ProvidersRoutingPageView: View {
             if accounts.isEmpty {
                 emptyAccountsState(
                     icon: "person.crop.circle.badge.plus",
-                    message: "No ChatGPT accounts",
+                    message: "No Codex accounts",
                     palette: palette
                 )
             } else {
@@ -1430,7 +1430,7 @@ private struct AccountEditorSheet: View {
         case .editOpenAI: return "Edit OpenAI Account"
         case .addBailian: return "Add Bailian Account"
         case .editBailian: return "Edit Bailian Account"
-        case .editChatGPT: return "Edit ChatGPT Account"
+        case .editChatGPT: return "Edit Codex Account"
         }
     }
 

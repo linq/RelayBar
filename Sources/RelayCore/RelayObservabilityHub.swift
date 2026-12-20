@@ -227,19 +227,25 @@ final class RelayObservabilityHub: @unchecked Sendable {
 
         let recent: [RequestMetricRecord]
         let summary: TodayMetricsSummary
+        let summaryByUpstream: [UpstreamType: TodayMetricsSummary]
         if let store = meta.store {
             recent = (try? store.fetchRecent(limit: recentLimit)) ?? []
-            summary = (try? store.todaySummary(startOfDay: startOfDay, endOfDay: endOfDay)) ?? .empty
+            let summaries = (try? store.todaySummaries(startOfDay: startOfDay, endOfDay: endOfDay))
+            summary = summaries?.overall ?? .empty
+            summaryByUpstream = summaries?.byUpstream ?? [:]
         } else if let dbURL = metricsDatabaseURL,
                   FileManager.default.fileExists(atPath: dbURL.path),
                   let fallbackStore = try? SQLiteMetricsStore(databaseURL: dbURL)
         {
             defer { fallbackStore.close() }
             recent = (try? fallbackStore.fetchRecent(limit: recentLimit)) ?? []
-            summary = (try? fallbackStore.todaySummary(startOfDay: startOfDay, endOfDay: endOfDay)) ?? .empty
+            let summaries = (try? fallbackStore.todaySummaries(startOfDay: startOfDay, endOfDay: endOfDay))
+            summary = summaries?.overall ?? .empty
+            summaryByUpstream = summaries?.byUpstream ?? [:]
         } else {
             recent = []
             summary = .empty
+            summaryByUpstream = [:]
         }
 
         let accountHealth = meta.accountHealthProvider?(now) ?? []
@@ -254,6 +260,7 @@ final class RelayObservabilityHub: @unchecked Sendable {
             inFlightRequests: meta.inFlight,
             recentRequests: recent,
             todaySummary: summary,
+            todaySummaryByUpstream: summaryByUpstream,
             accountHealth: accountHealth,
             activeChatGPTAccountID: quotaState.activeAccountID,
             chatGPTQuotas: quotaState.quotas
@@ -335,6 +342,7 @@ final class RelayObservabilityHub: @unchecked Sendable {
                     inFlightRequests: baseSnapshot.inFlightRequests,
                     recentRequests: Array(baseSnapshot.recentRequests.prefix(subscriber.recentLimit)),
                     todaySummary: baseSnapshot.todaySummary,
+                    todaySummaryByUpstream: baseSnapshot.todaySummaryByUpstream,
                     accountHealth: baseSnapshot.accountHealth,
                     activeChatGPTAccountID: baseSnapshot.activeChatGPTAccountID,
                     chatGPTQuotas: baseSnapshot.chatGPTQuotas

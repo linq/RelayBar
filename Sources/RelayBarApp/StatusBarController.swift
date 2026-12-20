@@ -108,7 +108,7 @@ final class StatusBarController: NSObject {
         menu.addItem(toggleItem)
 
         let refreshItem = NSMenuItem(
-            title: "Refresh ChatGPT Quota",
+            title: "Refresh Codex Quota",
             action: #selector(handleRefreshQuota),
             keyEquivalent: "r"
         )
@@ -230,7 +230,7 @@ final class StatusBarController: NSObject {
         if let headline = viewModel.headlineQuotaWindow,
            let remaining = headline.window.remainingPercent
         {
-            return "\(gatewayLine)\nChatGPT \(headline.shortLabel) Remaining: \(LunarFormatting.percentString(remaining))"
+            return "\(gatewayLine)\nCodex \(headline.shortLabel) Remaining: \(LunarFormatting.percentString(remaining))"
         }
         return gatewayLine
     }

@@ -143,4 +143,91 @@ struct MenuBarPanelShellTests {
         #expect(alpha(at: Int(container.cardRect.midX), y: Int(container.cardRect.midY)) == 0)
         #expect(alpha(at: Int(container.cardRect.midX), y: Int(container.cardRect.minY) - 4) > 5)
     }
+
+    @Test("LunarFormatting formats uppercase compact tokens, USD cost, median TTFT, and compact speed")
+    func lunarFormattingUsageStatsHelpers() {
+        #expect(LunarFormatting.compactTokensUppercase(0) == "0")
+        #expect(LunarFormatting.compactTokensUppercase(950) == "950")
+        #expect(LunarFormatting.compactTokensUppercase(1_500) == "1.5K")
+        #expect(LunarFormatting.compactTokensUppercase(46_200) == "46K")
+        #expect(LunarFormatting.compactTokensUppercase(151_400) == "151K")
+        #expect(LunarFormatting.compactTokensUppercase(999_600) == "1M")
+        #expect(LunarFormatting.compactTokensUppercase(1_500_000) == "1.5M")
+        #expect(LunarFormatting.compactTokensUppercase(130_000_000) == "130M")
+        #expect(LunarFormatting.compactTokensUppercase(1_300_000_000) == "1.3B")
+
+        #expect(LunarFormatting.costString(nil) == "—")
+        #expect(LunarFormatting.costString(0.0) == "$0.00")
+        #expect(LunarFormatting.costString(0.004) == "<$0.01")
+        #expect(LunarFormatting.costString(70.61) == "$70.61")
+        #expect(LunarFormatting.costString(1250.4) == "$1250")
+
+        #expect(LunarFormatting.medianTTFTString(nil) == "—")
+        #expect(LunarFormatting.medianTTFTString(410) == "410ms")
+        #expect(LunarFormatting.medianTTFTString(3000) == "3.0s")
+
+        #expect(LunarFormatting.compactSpeedString(nil) == "—")
+        #expect(LunarFormatting.compactSpeedString(38.2) == "38 tok/s")
+        #expect(LunarFormatting.compactSpeedString(6.4) == "6.4 tok/s")
+    }
+
+    @Test("AppViewModel filters menu bar panel today stats and recent requests by provider")
+    func panelStatsFilterByProvider() {
+        let options = AppLaunchOptions(
+            useDemoData: true,
+            demoFiveHourQuota: 82,
+            demoGatewayState: .active
+        )
+        let viewModel = AppViewModel(options: options)
+
+        #expect(viewModel.selectedPanelStatsUpstream == .chatGPT)
+        #expect(viewModel.panelTodaySummary.requestCount == 14)
+        #expect(viewModel.recentRequestsForPanel.allSatisfy { $0.upstreamType == .chatGPT })
+
+        viewModel.selectedPanelStatsUpstream = nil
+        #expect(viewModel.panelTodaySummary.requestCount == 28)
+        #expect(viewModel.recentRequestsForPanel.count == 4)
+
+        viewModel.selectedPanelStatsUpstream = .bailian
+        #expect(viewModel.panelTodaySummary.requestCount == 9)
+        #expect(viewModel.panelTodaySummary.uncachedInputTokens == 412_000)
+        #expect(viewModel.recentRequestsForPanel.allSatisfy { $0.upstreamType == .bailian })
+        #expect(!viewModel.recentRequestsForPanel.isEmpty)
+
+        viewModel.selectedPanelStatsUpstream = .openAI
+        #expect(viewModel.panelTodaySummary.requestCount == 5)
+        #expect(viewModel.recentRequestsForPanel.allSatisfy { $0.upstreamType == .openAI })
+    }
+
+    @Test("openRequestDetail resets narrow filters, selects target request, and sets scroll target")
+    func openRequestDetailSelectsAndTargetsRecord() {
+        let options = AppLaunchOptions(
+            useDemoData: true,
+            demoFiveHourQuota: 82,
+            demoGatewayState: .active
+        )
+        let viewModel = AppViewModel(options: options)
+
+        // Apply a narrow filter that hides req-02 (success Bailian request)
+        viewModel.updateLogFilter { filter in
+            filter.status = .error
+            filter.upstreamType = .openAI
+        }
+        #expect(!viewModel.logQueryResult.records.contains(where: { $0.id == "req-02" }))
+
+        let previousToken = viewModel.scrollToLogRequestToken
+        viewModel.openRequestDetail(recordID: "req-02")
+
+        #expect(viewModel.selectedTab == .requests)
+        #expect(!viewModel.hasActiveLogFilters)
+        #expect(viewModel.selectedLogRecordID == "req-02")
+        #expect(viewModel.selectedLogRecord?.id == "req-02")
+        #expect(viewModel.scrollToLogRecordID == "req-02")
+        #expect(viewModel.scrollToLogRequestToken == previousToken + 1)
+
+        // Verify per-request normalized cache hit rate on req-02 (Anthropic: 12400 uncached + 8600 cacheRead)
+        let rate = viewModel.selectedLogRecord?.normalizedUsage.cacheHitRate
+        #expect(rate != nil)
+        #expect(abs((rate ?? 0) - (8600.0 / 21000.0)) < 0.0001)
+    }
 }

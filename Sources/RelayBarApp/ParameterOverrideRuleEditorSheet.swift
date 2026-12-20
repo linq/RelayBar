@@ -157,7 +157,7 @@ struct ParameterOverrideRuleEditorSheet: View {
                             optionalUpstreamPill(nil, label: "Any", palette: palette)
                             optionalUpstreamPill(.bailian, label: "Bailian", palette: palette)
                             optionalUpstreamPill(.openAI, label: "OpenAI", palette: palette)
-                            optionalUpstreamPill(.chatGPT, label: "ChatGPT", palette: palette)
+                            optionalUpstreamPill(.chatGPT, label: "Codex", palette: palette)
                         }
                     }
 

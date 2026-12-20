@@ -282,43 +282,7 @@ extension SQLiteMetricsStore {
         startTs: Double,
         endTs: Double
     ) throws -> TodayMetricsSummary {
-        let sql = """
-        SELECT
-            COUNT(*),
-            COALESCE(SUM(CASE WHEN \(Self.successPredicateSQL) THEN 1 ELSE 0 END), 0),
-            COALESCE(SUM(input_tokens), 0),
-            COALESCE(SUM(output_tokens), 0),
-            COALESCE(SUM(\(Self.cachedTokensSQLExpr)), 0),
-            AVG(ttft_ms),
-            AVG(tokens_per_second)
-        FROM request_metrics
-        WHERE created_at >= ? AND created_at < ?;
-        """
-        var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
-            throw SQLiteMetricsStoreError.statementFailed(message: lastErrorMessage(db))
-        }
-        defer { sqlite3_finalize(stmt) }
-
-        sqlite3_bind_double(stmt, 1, startTs)
-        sqlite3_bind_double(stmt, 2, endTs)
-
-        guard sqlite3_step(stmt) == SQLITE_ROW else {
-            throw SQLiteMetricsStoreError.statementFailed(message: lastErrorMessage(db))
-        }
-
-        let total = Int(sqlite3_column_int64(stmt, 0))
-        let successes = Int(sqlite3_column_int64(stmt, 1))
-        return TodayMetricsSummary(
-            requestCount: total,
-            successCount: successes,
-            errorCount: max(0, total - successes),
-            inputTokens: Int(sqlite3_column_int64(stmt, 2)),
-            outputTokens: Int(sqlite3_column_int64(stmt, 3)),
-            cachedTokens: Int(sqlite3_column_int64(stmt, 4)),
-            averageTTFTMs: Self.columnOptionalDouble(stmt, index: 5),
-            averageTokensPerSecond: Self.columnOptionalDouble(stmt, index: 6)
-        )
+        try queryMetricsSummary(db: db, startTs: startTs, endTs: endTs)
     }
 
     private func queryUpstreamBreakdowns(
@@ -531,7 +495,7 @@ extension SQLiteMetricsStore {
                     id, created_at, protocol, transport, is_streaming, route,
                     upstream_type, account_id, requested_model, mapped_model,
                     status_code, input_tokens, output_tokens, cached_tokens,
-                    cache_creation_tokens, cache_read_tokens,
+                    cache_creation_tokens, cache_read_tokens, reasoning_tokens,
                     ttft_ms, duration_ms, tokens_per_second, tokens_per_second_basis, error_summary,
                     parameter_override_summary
                 FROM request_metrics

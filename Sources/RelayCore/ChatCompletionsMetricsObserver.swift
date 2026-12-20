@@ -7,6 +7,7 @@ struct ExtractedTokenUsage: Sendable {
     var cachedTokens: Int?
     var cacheCreationTokens: Int?
     var cacheReadTokens: Int?
+    var reasoningTokens: Int?
 }
 
 enum ResponsesWebSocketEventOutcome: Sendable {
@@ -107,6 +108,9 @@ final class RequestMetricsObserver: @unchecked Sendable {
                 if let cacheRead = usage.cacheReadTokens {
                     state.usage.cacheReadTokens = cacheRead
                 }
+                if let reasoning = usage.reasoningTokens {
+                    state.usage.reasoningTokens = reasoning
+                }
             }
             if state.firstTokenAt == nil, update.hasEffectiveTokenDelta {
                 state.firstTokenAt = now
@@ -167,6 +171,9 @@ final class RequestMetricsObserver: @unchecked Sendable {
             }
             if let cacheRead = usageSnapshot.cacheReadTokens {
                 state.usage.cacheReadTokens = cacheRead
+            }
+            if let reasoning = usageSnapshot.reasoningTokens {
+                state.usage.reasoningTokens = reasoning
             }
 
             if state.firstTokenAt == nil, isTextDelta {
@@ -306,6 +313,7 @@ final class RequestMetricsObserver: @unchecked Sendable {
                 cachedTokens: state.usage.cachedTokens,
                 cacheCreationTokens: state.usage.cacheCreationTokens,
                 cacheReadTokens: state.usage.cacheReadTokens,
+                reasoningTokens: state.usage.reasoningTokens,
                 ttftMs: ttftMs,
                 durationMs: durationMs,
                 tokensPerSecond: tokensPerSecond,
@@ -466,6 +474,7 @@ final class RequestMetricsObserver: @unchecked Sendable {
             usage.outputTokens = completionTokens
         }
         extractOpenAICachedTokens(from: usageDict, detailsKey: "prompt_tokens_details", into: &usage)
+        extractOpenAIReasoningTokens(from: usageDict, detailsKey: "completion_tokens_details", into: &usage)
     }
 
     private static func extractResponsesUsage(from json: [String: Any], into usage: inout ExtractedTokenUsage) {
@@ -478,6 +487,7 @@ final class RequestMetricsObserver: @unchecked Sendable {
             usage.outputTokens = outputTokens
         }
         extractOpenAICachedTokens(from: usageDict, detailsKey: "input_tokens_details", into: &usage)
+        extractOpenAIReasoningTokens(from: usageDict, detailsKey: "output_tokens_details", into: &usage)
     }
 
     private static func extractOpenAICachedTokens(
@@ -493,6 +503,20 @@ final class RequestMetricsObserver: @unchecked Sendable {
         } else if let cached = intValue(usageDict["cached_tokens"]) {
             usage.cachedTokens = cached
             usage.cacheReadTokens = cached
+        }
+    }
+
+    private static func extractOpenAIReasoningTokens(
+        from usageDict: [String: Any],
+        detailsKey: String,
+        into usage: inout ExtractedTokenUsage
+    ) {
+        if let details = usageDict[detailsKey] as? [String: Any],
+           let reasoning = intValue(details["reasoning_tokens"])
+        {
+            usage.reasoningTokens = reasoning
+        } else if let reasoning = intValue(usageDict["reasoning_tokens"]) {
+            usage.reasoningTokens = reasoning
         }
     }
 

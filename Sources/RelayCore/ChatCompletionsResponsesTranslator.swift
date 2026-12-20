@@ -624,7 +624,8 @@ final class ResponsesToChatCompletionsTranslator: @unchecked Sendable {
                 outputTokens: completionTokens,
                 cachedTokens: cachedTokens,
                 cacheCreationTokens: nil,
-                cacheReadTokens: cachedTokens
+                cacheReadTokens: cachedTokens,
+                reasoningTokens: reasoningTokens
             )
         }
     }

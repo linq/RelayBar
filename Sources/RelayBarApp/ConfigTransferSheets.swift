@@ -7,7 +7,7 @@ private extension RelayConfigSection {
     var displayTitle: String {
         switch self {
         case .chatGPTAccounts:
-            return "ChatGPT Accounts"
+            return "Codex Accounts"
         case .openAIAccounts:
             return "OpenAI Accounts"
         case .bailianAccounts:
@@ -182,7 +182,7 @@ struct ConfigExportSheet: View {
                                     .font(.system(size: 10, weight: .bold))
                                     .foregroundStyle(palette.accentGoldText)
                                     .padding(.top, 1)
-                                Text("ChatGPT OAuth refresh tokens may invalidate one device if used on two Macs simultaneously.")
+                                Text("Codex OAuth refresh tokens may invalidate one device if used on two Macs simultaneously.")
                                     .font(LunarTypography.caption())
                                     .foregroundStyle(palette.accentGoldText)
                                     .fixedSize(horizontal: false, vertical: true)

@@ -54,16 +54,18 @@ struct OverviewPageView: View {
         }
     }
 
-    // MARK: - Left Column: Tokens & Request Volume (Frameless on Canvas)
+    // MARK: - Left Column: Tokens & Cost (Frameless on Canvas)
 
     private func leftTokensColumn(totals: TodayMetricsSummary, palette: LunarPalette) -> some View {
-        let totalTokens = totals.inputTokens + totals.outputTokens
-        let totalDisplay = totals.requestCount > 0 ? LunarFormatting.compactTokens(totalTokens) : "—"
+        let totalDisplay = totals.requestCount > 0 ? LunarFormatting.compactTokensUppercase(totals.totalTokens) : "—"
         let inOutCaption = totals.requestCount > 0
-            ? "IN \(LunarFormatting.compactTokens(totals.inputTokens)) · OUT \(LunarFormatting.compactTokens(totals.outputTokens))"
+            ? "IN \(LunarFormatting.compactTokensUppercase(totals.uncachedInputTokens)) · OUT \(LunarFormatting.compactTokensUppercase(totals.outputTokens))"
             : "NO TRAFFIC"
+        let cacheHitLabel: String? = totals.requestCount > 0
+            ? LunarFormatting.percentString(totals.cacheHitRate * 100.0)
+            : nil
 
-        return VStack(alignment: .leading, spacing: 10) {
+        return VStack(alignment: .leading, spacing: 9) {
             Text("TOKENS")
                 .font(LunarTypography.eyebrow())
                 .tracking(1.3)
@@ -83,16 +85,29 @@ struct OverviewPageView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 14)
-            .padding(.vertical, 11)
+            .padding(.vertical, 10)
             .background(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .fill(palette.readoutFill)
             )
 
-            VStack(spacing: 8) {
+            VStack(spacing: 7) {
                 stageStatRow(
-                    label: "Cached",
-                    value: totals.requestCount > 0 ? LunarFormatting.compactTokens(totals.cachedTokens) : "—",
+                    label: "Cache Read",
+                    value: totals.requestCount > 0 ? LunarFormatting.compactTokensUppercase(totals.cacheReadTokens) : "—",
+                    secondary: cacheHitLabel,
+                    valueColor: palette.textPrimary,
+                    secondaryColor: totals.cacheHitRate > 0 ? palette.accentGoldText : palette.textTertiary,
+                    palette: palette
+                )
+
+                Rectangle()
+                    .fill(palette.hairline)
+                    .frame(height: 1)
+
+                stageStatRow(
+                    label: "Reasoning",
+                    value: totals.requestCount > 0 ? LunarFormatting.compactTokensUppercase(totals.reasoningTokens) : "—",
                     valueColor: palette.textPrimary,
                     palette: palette
                 )
@@ -102,17 +117,30 @@ struct OverviewPageView: View {
                     .frame(height: 1)
 
                 stageStatRow(
-                    label: "Requests",
-                    value: "\(totals.requestCount)",
-                    secondary: totals.errorCount > 0 ? "\(totals.errorCount) err" : "\(totals.successCount) ok",
-                    valueColor: palette.textPrimary,
-                    secondaryColor: totals.errorCount > 0 ? palette.danger : palette.mint,
+                    label: "≈ Cost",
+                    value: totals.requestCount > 0 ? LunarFormatting.costString(totals.estimatedCostUSD) : "—",
+                    valueColor: totals.estimatedCostUSD != nil ? palette.textPrimary : palette.textTertiary,
                     palette: palette
                 )
+                .help(overviewCostTooltip(for: totals))
             }
-            .padding(.top, 2)
+            .padding(.top, 1)
         }
-        .padding(.top, 8)
+        .padding(.top, 6)
+    }
+
+    private func overviewCostTooltip(for totals: TodayMetricsSummary) -> String {
+        if totals.requestCount == 0 {
+            return "Estimated API-equivalent cost in USD."
+        }
+        if totals.pricedRequestCount == 0 && totals.unpricedRequestCount > 0 {
+            return "No built-in pricing matched for \(totals.unpricedRequestCount) tokenized request\(totals.unpricedRequestCount == 1 ? "" : "s")."
+        }
+        if totals.unpricedRequestCount > 0 {
+            let totalTokenized = totals.pricedRequestCount + totals.unpricedRequestCount
+            return "Estimated API-equivalent cost (USD). Priced \(totals.pricedRequestCount) of \(totalTokenized) requests (\(totals.unpricedRequestCount) unpriced)."
+        }
+        return "Estimated API-equivalent cost (USD) across \(totals.pricedRequestCount) priced request\(totals.pricedRequestCount == 1 ? "" : "s")."
     }
 
     // MARK: - Center Column: Single Focal Hero Card + Pointer + Time Range Switcher
@@ -148,7 +176,7 @@ struct OverviewPageView: View {
 
         let accountTitle = activeQuota?.displayName
             ?? activeQuota?.email
-            ?? "ChatGPT Unlinked"
+            ?? "Codex Unlinked"
 
         let headlinePillText: String = {
             let label = (headlineEntry?.shortLabel ?? "5h").uppercased()
@@ -219,7 +247,7 @@ struct OverviewPageView: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(viewModel.isRefreshingQuota)
-                    .help("Refresh ChatGPT Quota")
+                    .help("Refresh Codex Quota")
                 }
 
                 // Hero center: account title + stacked gold/frosted pills
@@ -360,7 +388,7 @@ struct OverviewPageView: View {
 
     private func rightSpeedColumn(totals: TodayMetricsSummary, palette: LunarPalette) -> some View {
         let speedDisplay: String = {
-            guard let tps = totals.averageTokensPerSecond, tps > 0 else { return "—" }
+            guard let tps = totals.streamingAverageTokensPerSecond, tps > 0 else { return "—" }
             return tps >= 100 ? String(format: "%.0f", tps) : String(format: "%.1f", tps)
         }()
 
@@ -370,7 +398,7 @@ struct OverviewPageView: View {
             return String(format: "%.1f%%", pct)
         }()
 
-        return VStack(alignment: .leading, spacing: 10) {
+        return VStack(alignment: .leading, spacing: 9) {
             Text("SPEED")
                 .font(LunarTypography.eyebrow())
                 .tracking(1.3)
@@ -379,26 +407,41 @@ struct OverviewPageView: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(speedDisplay)
                     .font(LunarTypography.heroReadout())
-                    .foregroundStyle(totals.averageTokensPerSecond != nil ? palette.accentGold : palette.textTertiary)
+                    .foregroundStyle(totals.streamingAverageTokensPerSecond != nil ? palette.accentGold : palette.textTertiary)
                     .lineLimit(1)
 
-                Text("AVG TOK/S")
+                Text("AVG OUTPUT TOK/S")
                     .font(LunarTypography.metricDigit(size: 10, weight: .bold))
                     .foregroundStyle(palette.textSecondary)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 14)
-            .padding(.vertical, 11)
+            .padding(.vertical, 10)
             .background(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .fill(palette.readoutFill)
             )
+            .help("Mean output speed across streaming generation-window requests (\(totals.streamingSpeedSampleCount) sample\(totals.streamingSpeedSampleCount == 1 ? "" : "s")).")
 
-            VStack(spacing: 8) {
+            VStack(spacing: 7) {
                 stageStatRow(
-                    label: "Avg TTFT",
-                    value: LunarFormatting.averageTTFTString(totals.averageTTFTMs),
+                    label: "Median TTFT",
+                    value: LunarFormatting.medianTTFTString(totals.medianTTFTMs),
                     valueColor: palette.textPrimary,
+                    palette: palette
+                )
+                .help("Median (P50) time to first token across streaming requests (\(totals.ttftSampleCount) sample\(totals.ttftSampleCount == 1 ? "" : "s")).")
+
+                Rectangle()
+                    .fill(palette.hairline)
+                    .frame(height: 1)
+
+                stageStatRow(
+                    label: "Requests",
+                    value: "\(totals.requestCount)",
+                    secondary: totals.errorCount > 0 ? "\(totals.errorCount) err" : "\(totals.successCount) ok",
+                    valueColor: palette.textPrimary,
+                    secondaryColor: totals.errorCount > 0 ? palette.danger : palette.mint,
                     palette: palette
                 )
 
@@ -413,9 +456,9 @@ struct OverviewPageView: View {
                     palette: palette
                 )
             }
-            .padding(.top, 2)
+            .padding(.top, 1)
         }
-        .padding(.top, 8)
+        .padding(.top, 6)
     }
 
     private func stageStatRow(

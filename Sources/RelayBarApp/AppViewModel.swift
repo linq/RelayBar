@@ -94,10 +94,13 @@ final class AppViewModel {
 
     var selectedTab: MainWindowTab = .overview
     var selectedOverviewRange: MetricsTimeRange = .today
+    var selectedPanelStatsUpstream: UpstreamType? = .chatGPT
     var overviewSummary: OverviewMetricsSummary = .empty(for: .today)
     var logFilter: RequestLogFilter = RequestLogFilter(timeRange: .all, limit: 200)
     var logQueryResult: RequestHistoryQueryResult = .empty
     var selectedLogRecordID: String?
+    var scrollToLogRecordID: String?
+    var scrollToLogRequestToken: Int = 0
 
     var selectedProviderTab: UpstreamType = .chatGPT
     var selectedSnippetKind: ClientSnippetKind = .codexCLI
@@ -260,8 +263,18 @@ final class AppViewModel {
         snapshot.inFlightRequests
     }
 
+    var panelTodaySummary: TodayMetricsSummary {
+        snapshot.todaySummary(for: selectedPanelStatsUpstream)
+    }
+
     var recentRequestsForPanel: [RequestMetricRecord] {
-        Array(snapshot.recentRequests.prefix(6))
+        let records: [RequestMetricRecord]
+        if let upstream = selectedPanelStatsUpstream {
+            records = snapshot.recentRequests.filter { $0.upstreamType == upstream }
+        } else {
+            records = snapshot.recentRequests
+        }
+        return Array(records.prefix(4))
     }
 
     var selectedLogRecord: RequestMetricRecord? {
@@ -458,6 +471,15 @@ final class AppViewModel {
         refreshRequestLogs()
     }
 
+    func openRequestDetail(recordID: String) {
+        logFilter = RequestLogFilter(timeRange: .all, limit: 200)
+        selectedLogRecordID = recordID
+        scrollToLogRecordID = recordID
+        scrollToLogRequestToken += 1
+        selectedTab = .requests
+        refreshRequestLogs()
+    }
+
     private func logTimeRangeMatchingOverview() -> RequestLogTimeRange {
         switch selectedOverviewRange {
         case .today: return .today
@@ -593,6 +615,7 @@ final class AppViewModel {
                 inFlightRequests: [],
                 recentRequests: snapshot.recentRequests,
                 todaySummary: snapshot.todaySummary,
+                todaySummaryByUpstream: snapshot.todaySummaryByUpstream,
                 accountHealth: snapshot.accountHealth,
                 activeChatGPTAccountID: snapshot.activeChatGPTAccountID,
                 chatGPTQuotas: snapshot.chatGPTQuotas
@@ -641,6 +664,7 @@ final class AppViewModel {
                 inFlightRequests: snapshot.inFlightRequests,
                 recentRequests: snapshot.recentRequests,
                 todaySummary: snapshot.todaySummary,
+                todaySummaryByUpstream: snapshot.todaySummaryByUpstream,
                 accountHealth: snapshot.accountHealth,
                 activeChatGPTAccountID: accountID,
                 chatGPTQuotas: snapshot.chatGPTQuotas
@@ -748,6 +772,7 @@ final class AppViewModel {
                     inFlightRequests: snapshot.inFlightRequests,
                     recentRequests: snapshot.recentRequests,
                     todaySummary: snapshot.todaySummary,
+                    todaySummaryByUpstream: snapshot.todaySummaryByUpstream,
                     accountHealth: snapshot.accountHealth,
                     activeChatGPTAccountID: snapshot.activeChatGPTAccountID,
                     chatGPTQuotas: snapshot.chatGPTQuotas
@@ -1133,7 +1158,7 @@ final class AppViewModel {
         #endif
 
         isOAuthLoginInProgress = true
-        showBanner("Complete ChatGPT sign-in in your browser…", isError: false, target: .providers)
+        showBanner("Complete Codex sign-in in your browser…", isError: false, target: .providers)
 
         let gateway = self.gateway
         oauthTask?.cancel()
@@ -1180,7 +1205,7 @@ final class AppViewModel {
     func importCodexAccount() {
         #if DEBUG
         if isDemoMode {
-            showBanner("Imported ChatGPT account from ~/.codex/auth.json", isError: false, target: .providers)
+            showBanner("Imported Codex account from ~/.codex/auth.json", isError: false, target: .providers)
             return
         }
         #endif
@@ -1556,6 +1581,7 @@ final class AppViewModel {
                     inFlightRequests: snapshot.inFlightRequests,
                     recentRequests: snapshot.recentRequests,
                     todaySummary: snapshot.todaySummary,
+                    todaySummaryByUpstream: snapshot.todaySummaryByUpstream,
                     accountHealth: snapshot.accountHealth,
                     activeChatGPTAccountID: resolution.persistedConfig.selectedChatGPTAccountID,
                     chatGPTQuotas: snapshot.chatGPTQuotas

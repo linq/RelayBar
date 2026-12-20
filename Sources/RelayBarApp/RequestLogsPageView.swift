@@ -264,21 +264,48 @@ struct RequestLogsPageView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                ScrollView(.vertical, showsIndicators: false) {
-                    LazyVStack(spacing: 6) {
-                        ForEach(records) { record in
-                            requestRow(
-                                record: record,
-                                isSelected: record.id == selectedID,
-                                palette: palette
-                            )
+                ScrollViewReader { proxy in
+                    ScrollView(.vertical, showsIndicators: false) {
+                        LazyVStack(spacing: 6) {
+                            ForEach(records) { record in
+                                requestRow(
+                                    record: record,
+                                    isSelected: record.id == selectedID,
+                                    palette: palette
+                                )
+                                .id(record.id)
+                            }
                         }
+                        .padding(8)
                     }
-                    .padding(8)
+                    .onAppear {
+                        scrollToPendingRecordIfPresent(proxy: proxy, records: records)
+                    }
+                    .onChange(of: viewModel.scrollToLogRequestToken) { _, _ in
+                        scrollToPendingRecordIfPresent(proxy: proxy, records: viewModel.logQueryResult.records)
+                    }
+                    .onChange(of: viewModel.logQueryResult.records.map(\.id)) { _, _ in
+                        scrollToPendingRecordIfPresent(proxy: proxy, records: viewModel.logQueryResult.records)
+                    }
                 }
             }
         }
         .frame(maxHeight: .infinity)
+    }
+
+    private func scrollToPendingRecordIfPresent(
+        proxy: ScrollViewProxy,
+        records: [RequestMetricRecord]
+    ) {
+        guard let targetID = viewModel.scrollToLogRecordID,
+              records.contains(where: { $0.id == targetID })
+        else {
+            return
+        }
+        withAnimation(.easeOut(duration: 0.2)) {
+            proxy.scrollTo(targetID, anchor: .center)
+        }
+        viewModel.scrollToLogRecordID = nil
     }
 
     private func requestRow(
@@ -637,6 +664,8 @@ struct RequestLogsPageView: View {
             cacheCreation: record.cacheCreationTokens,
             cacheRead: record.cacheReadTokens
         )
+        let cacheHitRate = record.normalizedUsage.cacheHitRate
+        let cacheHitDisplay = cacheHitRate.map { LunarFormatting.percentString($0 * 100.0) } ?? "—"
 
         return VStack(alignment: .leading, spacing: 6) {
             Text("TOKENS")
@@ -654,6 +683,13 @@ struct RequestLogsPageView: View {
                 value: record.outputTokens.map(formattedInteger) ?? "—",
                 palette: palette
             )
+            if let reasoning = record.reasoningTokens, reasoning > 0 {
+                inspectorKeyValueRow(
+                    key: "Reasoning",
+                    value: formattedInteger(reasoning),
+                    palette: palette
+                )
+            }
             if hasCacheSplit {
                 inspectorKeyValueRow(
                     key: "Cache Read",
@@ -674,6 +710,12 @@ struct RequestLogsPageView: View {
                     palette: palette
                 )
             }
+            inspectorKeyValueRow(
+                key: "Cache Hit",
+                value: cacheHitDisplay,
+                valueColor: (cacheHitRate ?? 0) > 0 ? palette.accentGoldText : nil,
+                palette: palette
+            )
         }
     }
 
@@ -759,6 +801,7 @@ struct RequestLogsPageView: View {
         key: String,
         value: String,
         monospaced: Bool = true,
+        valueColor: Color? = nil,
         palette: LunarPalette
     ) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -770,7 +813,7 @@ struct RequestLogsPageView: View {
 
             Text(value)
                 .font(monospaced ? LunarTypography.metricDigit(size: 11.5, weight: .semibold) : LunarTypography.rowTitle())
-                .foregroundStyle(value == "—" ? palette.textTertiary : palette.textPrimary)
+                .foregroundStyle(value == "—" ? palette.textTertiary : (valueColor ?? palette.textPrimary))
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .textSelection(.enabled)

@@ -374,6 +374,14 @@ struct LunarPalette: Sendable {
         isDark ? LunarColors.lunarYellow.opacity(0.10) : LunarColors.warmGoldDark.opacity(0.09)
     }
 
+    var statsBadgeFill: Color {
+        isDark ? LunarColors.lunarYellow.opacity(0.12) : LunarColors.warmGoldDark.opacity(0.11)
+    }
+
+    var statsRingTrack: Color {
+        vibrancyTrack
+    }
+
     var vibrancyDestructiveHoverFill: Color {
         danger.opacity(isDark ? 0.16 : 0.10)
     }
@@ -976,13 +984,73 @@ enum LunarFormatting {
     }
 
     static func compactTokens(_ count: Int) -> String {
-        if count >= 1_000_000 {
-            return String(format: "%.1fm", Double(count) / 1_000_000.0)
+        compactTokensUppercase(count)
+    }
+
+    static func compactTokensUppercase(_ count: Int) -> String {
+        let clamped = max(0, count)
+        if clamped < 1_000 {
+            return "\(clamped)"
         }
-        if count >= 1_000 {
-            return String(format: "%.1fk", Double(count) / 1_000.0)
+        let value = Double(clamped)
+        if value >= 999_500_000 {
+            let billions = value / 1_000_000_000.0
+            if billions >= 10.0 {
+                return String(format: "%.0fB", billions)
+            }
+            return stripTrailingZero(String(format: "%.1f", billions)) + "B"
         }
-        return "\(count)"
+        if value >= 999_500 {
+            let millions = value / 1_000_000.0
+            if millions >= 10.0 {
+                return String(format: "%.0fM", millions)
+            }
+            return stripTrailingZero(String(format: "%.1f", millions)) + "M"
+        }
+        let thousands = value / 1_000.0
+        if thousands >= 10.0 {
+            return String(format: "%.0fK", thousands)
+        }
+        return stripTrailingZero(String(format: "%.1f", thousands)) + "K"
+    }
+
+    private static func stripTrailingZero(_ formatted: String) -> String {
+        if formatted.hasSuffix(".0") {
+            return String(formatted.dropLast(2))
+        }
+        return formatted
+    }
+
+    static func costString(_ usd: Double?) -> String {
+        guard let usd else { return "—" }
+        if usd <= 0 {
+            return "$0.00"
+        }
+        if usd < 0.01 {
+            return "<$0.01"
+        }
+        if usd >= 1_000 {
+            return String(format: "$%.0f", usd)
+        }
+        return String(format: "$%.2f", usd)
+    }
+
+    static func medianTTFTString(_ ttftMs: Double?) -> String {
+        guard let ttftMs else { return "—" }
+        if ttftMs >= 1_000 {
+            return String(format: "%.1fs", ttftMs / 1_000.0)
+        }
+        return "\(Int(ttftMs.rounded()))ms"
+    }
+
+    static func compactSpeedString(_ tokensPerSecond: Double?) -> String {
+        guard let tokensPerSecond, tokensPerSecond > 0 else {
+            return "—"
+        }
+        if tokensPerSecond >= 10 {
+            return "\(Int(tokensPerSecond.rounded())) tok/s"
+        }
+        return String(format: "%.1f tok/s", tokensPerSecond)
     }
 
     static func effectiveCachedTokens(
@@ -1151,7 +1219,7 @@ enum LunarFormatting {
     static func upstreamShortLabel(_ upstream: UpstreamType) -> String {
         switch upstream {
         case .chatGPT:
-            return "ChatGPT"
+            return "Codex"
         case .openAI:
             return "OpenAI"
         case .bailian:
