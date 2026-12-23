@@ -274,7 +274,7 @@ final class AppViewModel {
         } else {
             records = snapshot.recentRequests
         }
-        return Array(records.prefix(4))
+        return Array(records.prefix(3))
     }
 
     var selectedLogRecord: RequestMetricRecord? {

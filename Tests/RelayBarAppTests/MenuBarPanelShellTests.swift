@@ -171,6 +171,172 @@ struct MenuBarPanelShellTests {
         #expect(LunarFormatting.compactSpeedString(6.4) == "6.4 tok/s")
     }
 
+    @Test("LunarFormatting formats quota reset schedules across same-day, weekday, 7d+, soon, and fallback windows")
+    func lunarFormattingResetScheduleHelpers() throws {
+        let timeZone = try #require(TimeZone(secondsFromGMT: 8 * 3600))
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+
+        func makeDate(year: Int, month: Int, day: Int, hour: Int, minute: Int, second: Int = 0) throws -> Date {
+            let components = DateComponents(
+                calendar: calendar,
+                timeZone: timeZone,
+                year: year,
+                month: month,
+                day: day,
+                hour: hour,
+                minute: minute,
+                second: second
+            )
+            return try #require(calendar.date(from: components))
+        }
+
+        // Wednesday 2026-12-23 10:51:00 +0800
+        let now = try makeDate(year: 2026, month: 12, day: 23, hour: 10, minute: 51)
+
+        // Same day (+2h 14m)
+        let sameDayWindow = ChatGPTQuotaWindow(
+            remainingPercent: 82,
+            windowMinutes: 300,
+            resetAt: now.addingTimeInterval(2 * 3600 + 14 * 60)
+        )
+        #expect(
+            LunarFormatting.resetScheduleString(
+                for: sameDayWindow,
+                now: now,
+                calendar: calendar,
+                timeZone: timeZone
+            ) == "Resets 13:05 · in 2h 14m"
+        )
+
+        // Crosses midnight into next day (Thu)
+        let lateNightNow = try makeDate(year: 2026, month: 12, day: 23, hour: 23, minute: 0)
+        let nextDayWindow = ChatGPTQuotaWindow(
+            remainingPercent: 45,
+            windowMinutes: 300,
+            resetAt: lateNightNow.addingTimeInterval(2 * 3600 + 14 * 60)
+        )
+        #expect(
+            LunarFormatting.resetScheduleString(
+                for: nextDayWindow,
+                now: lateNightNow,
+                calendar: calendar,
+                timeZone: timeZone
+            ) == "Resets Thu 01:14 · in 2h 14m"
+        )
+
+        // Exact 4 days later (Sun 07:29)
+        let morningNow = try makeDate(year: 2026, month: 12, day: 23, hour: 7, minute: 29)
+        let fourDaysWindow = ChatGPTQuotaWindow(
+            remainingPercent: 80,
+            windowMinutes: 10080,
+            resetAt: morningNow.addingTimeInterval(4 * 86_400)
+        )
+        #expect(
+            LunarFormatting.resetScheduleString(
+                for: fourDaysWindow,
+                now: morningNow,
+                calendar: calendar,
+                timeZone: timeZone
+            ) == "Resets Sun 07:29 · in 4d"
+        )
+
+        // 4d 6h later (Sun 16:51)
+        let fourDaysSixHoursWindow = ChatGPTQuotaWindow(
+            remainingPercent: 64,
+            windowMinutes: 10080,
+            resetAt: now.addingTimeInterval(4 * 86_400 + 6 * 3600)
+        )
+        #expect(
+            LunarFormatting.resetScheduleString(
+                for: fourDaysSixHoursWindow,
+                now: now,
+                calendar: calendar,
+                timeZone: timeZone
+            ) == "Resets Sun 16:51 · in 4d 6h"
+        )
+
+        // 7 calendar days later -> uses month + day instead of repeating today's weekday
+        let sevenDaysLater = try makeDate(year: 2026, month: 12, day: 30, hour: 7, minute: 29)
+        let nextWeekWindow = ChatGPTQuotaWindow(
+            remainingPercent: 95,
+            windowMinutes: 10080,
+            resetAt: sevenDaysLater
+        )
+        #expect(
+            LunarFormatting.resetScheduleString(
+                for: nextWeekWindow,
+                now: now,
+                calendar: calendar,
+                timeZone: timeZone
+            ) == "Resets Dec 30 07:29 · in 6d 20h"
+        )
+
+        // <= 30s or already past -> "Resets soon"
+        let soonWindow = ChatGPTQuotaWindow(
+            remainingPercent: 0,
+            windowMinutes: 300,
+            resetAt: now.addingTimeInterval(20)
+        )
+        #expect(
+            LunarFormatting.resetScheduleString(
+                for: soonWindow,
+                now: now,
+                calendar: calendar,
+                timeZone: timeZone
+            ) == "Resets soon"
+        )
+
+        let pastWindow = ChatGPTQuotaWindow(
+            remainingPercent: 0,
+            windowMinutes: 300,
+            resetAt: now.addingTimeInterval(-120)
+        )
+        #expect(
+            LunarFormatting.resetScheduleString(
+                for: pastWindow,
+                now: now,
+                calendar: calendar,
+                timeZone: timeZone
+            ) == "Resets soon"
+        )
+
+        // Fallback to resetAfterSeconds when resetAt is nil
+        let relativeOnlyWindow = ChatGPTQuotaWindow(
+            remainingPercent: 50,
+            windowMinutes: 300,
+            resetAt: nil,
+            resetAfterSeconds: 3600
+        )
+        #expect(
+            LunarFormatting.resetScheduleString(
+                for: relativeOnlyWindow,
+                now: now,
+                calendar: calendar,
+                timeZone: timeZone
+            ) == "Resets 11:51 · in 1h"
+        )
+
+        // Missing reset metadata returns nil
+        let noResetWindow = ChatGPTQuotaWindow(remainingPercent: 50, windowMinutes: 300)
+        #expect(
+            LunarFormatting.resetScheduleString(
+                for: noResetWindow,
+                now: now,
+                calendar: calendar,
+                timeZone: timeZone
+            ) == nil
+        )
+        #expect(
+            LunarFormatting.resetScheduleString(
+                for: nil,
+                now: now,
+                calendar: calendar,
+                timeZone: timeZone
+            ) == nil
+        )
+    }
+
     @Test("AppViewModel filters menu bar panel today stats and recent requests by provider")
     func panelStatsFilterByProvider() {
         let options = AppLaunchOptions(
@@ -186,7 +352,7 @@ struct MenuBarPanelShellTests {
 
         viewModel.selectedPanelStatsUpstream = nil
         #expect(viewModel.panelTodaySummary.requestCount == 28)
-        #expect(viewModel.recentRequestsForPanel.count == 4)
+        #expect(viewModel.recentRequestsForPanel.count == 3)
 
         viewModel.selectedPanelStatsUpstream = .bailian
         #expect(viewModel.panelTodaySummary.requestCount == 9)

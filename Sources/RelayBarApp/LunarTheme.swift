@@ -1216,6 +1216,72 @@ enum LunarFormatting {
         return "\(max(1, minutes))m"
     }
 
+    static func resetScheduleString(
+        for window: ChatGPTQuotaWindow?,
+        now: Date,
+        calendar: Calendar = .current,
+        timeZone: TimeZone = .current
+    ) -> String? {
+        guard let window else { return nil }
+        let resetDate: Date?
+        if let resetAt = window.resetAt {
+            resetDate = resetAt
+        } else if let after = window.resetAfterSeconds {
+            resetDate = now.addingTimeInterval(after)
+        } else {
+            resetDate = nil
+        }
+
+        guard let resetDate else { return nil }
+        let remainingSeconds = resetDate.timeIntervalSince(now)
+        if remainingSeconds <= 30 {
+            return "Resets soon"
+        }
+
+        guard let countdown = resetCountdownString(for: window, now: now) else {
+            return nil
+        }
+
+        var localCalendar = calendar
+        localCalendar.timeZone = timeZone
+
+        let formattedDate = formattedResetDate(
+            resetDate,
+            now: now,
+            calendar: localCalendar,
+            timeZone: timeZone
+        )
+        return "Resets \(formattedDate) · in \(countdown)"
+    }
+
+    private static func formattedResetDate(
+        _ resetDate: Date,
+        now: Date,
+        calendar: Calendar,
+        timeZone: TimeZone
+    ) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.calendar = calendar
+        formatter.timeZone = timeZone
+
+        if calendar.isDate(resetDate, inSameDayAs: now) {
+            formatter.dateFormat = "HH:mm"
+            return formatter.string(from: resetDate)
+        }
+
+        let startOfNow = calendar.startOfDay(for: now)
+        let startOfReset = calendar.startOfDay(for: resetDate)
+        let dayDiff = calendar.dateComponents([.day], from: startOfNow, to: startOfReset).day ?? 0
+
+        if dayDiff > 0 && dayDiff < 7 {
+            formatter.dateFormat = "EEE HH:mm"
+        } else {
+            formatter.dateFormat = "MMM d HH:mm"
+        }
+        return formatter.string(from: resetDate)
+    }
+
     static func upstreamShortLabel(_ upstream: UpstreamType) -> String {
         switch upstream {
         case .chatGPT:

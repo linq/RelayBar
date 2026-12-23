@@ -137,74 +137,93 @@ struct MenuBarPanelView: View {
             if let active = viewModel.activeChatGPTQuota {
                 let displayWindows = active.displayWindows
                 let quotaTooltip = makeQuotaTooltip(account: active, windows: displayWindows)
+                let resetEntries: [(entry: ChatGPTQuotaWindowEntry, schedule: String)] = displayWindows.compactMap { entry in
+                    guard let schedule = LunarFormatting.resetScheduleString(
+                        for: entry.window,
+                        now: viewModel.panelNow
+                    ) else {
+                        return nil
+                    }
+                    return (entry, schedule)
+                }
 
-                HStack(spacing: 6) {
-                    if viewModel.chatGPTQuotas.count > 1 {
-                        AccountSelectorButton(
-                            displayName: active.displayName,
-                            isExpanded: isAccountPickerExpanded,
-                            palette: palette
-                        ) {
-                            withAnimation(.easeOut(duration: 0.16)) {
-                                isAccountPickerExpanded.toggle()
-                                if isAccountPickerExpanded {
-                                    isProviderPickerExpanded = false
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        if viewModel.chatGPTQuotas.count > 1 {
+                            AccountSelectorButton(
+                                displayName: active.displayName,
+                                isExpanded: isAccountPickerExpanded,
+                                palette: palette
+                            ) {
+                                withAnimation(.easeOut(duration: 0.16)) {
+                                    isAccountPickerExpanded.toggle()
+                                    if isAccountPickerExpanded {
+                                        isProviderPickerExpanded = false
+                                    }
                                 }
                             }
-                        }
-                        .padding(.leading, -6)
-                        .layoutPriority(0)
-                    } else {
-                        Text(active.displayName)
-                            .font(.system(size: 12.5, weight: .semibold, design: .rounded))
-                            .foregroundStyle(palette.panelTextPrimary)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                            .help(accountTooltip(account: active))
+                            .padding(.leading, -6)
                             .layoutPriority(0)
-                    }
-
-                    Spacer(minLength: 4)
-
-                    HStack(spacing: 5) {
-                        if displayWindows.isEmpty {
-                            Text("--")
-                                .font(LunarTypography.metricDigit(size: 11, weight: .semibold))
-                                .foregroundStyle(palette.panelTextTertiary)
                         } else {
-                            ForEach(Array(displayWindows.enumerated()), id: \.element.id) { index, entry in
-                                if index > 0 {
-                                    Text("·")
-                                        .font(LunarTypography.caption())
-                                        .foregroundStyle(palette.panelTextTertiary)
+                            Text(active.displayName)
+                                .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                                .foregroundStyle(palette.panelTextPrimary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                                .help(accountTooltip(account: active))
+                                .layoutPriority(0)
+                        }
+
+                        Spacer(minLength: 4)
+
+                        HStack(spacing: 5) {
+                            if displayWindows.isEmpty {
+                                Text("--")
+                                    .font(LunarTypography.metricDigit(size: 11, weight: .semibold))
+                                    .foregroundStyle(palette.panelTextTertiary)
+                            } else {
+                                ForEach(Array(displayWindows.enumerated()), id: \.element.id) { index, entry in
+                                    if index > 0 {
+                                        Text("·")
+                                            .font(LunarTypography.caption())
+                                            .foregroundStyle(palette.panelTextTertiary)
+                                    }
+                                    compactQuotaMetric(entry: entry, palette: palette)
                                 }
-                                compactQuotaMetric(entry: entry, palette: palette)
                             }
                         }
-                    }
-                    .fixedSize(horizontal: true, vertical: false)
-                    .help(quotaTooltip)
-                    .layoutPriority(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .help(quotaTooltip)
+                        .layoutPriority(1)
 
-                    Button {
-                        viewModel.refreshChatGPTQuota()
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .rotationEffect(.degrees(viewModel.isRefreshingQuota ? 360 : 0))
-                            .animation(
-                                viewModel.isRefreshingQuota
-                                    ? .linear(duration: 0.85).repeatForever(autoreverses: false)
-                                    : .default,
-                                value: viewModel.isRefreshingQuota
-                            )
+                        Button {
+                            viewModel.refreshChatGPTQuota()
+                        } label: {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .rotationEffect(.degrees(viewModel.isRefreshingQuota ? 360 : 0))
+                                .animation(
+                                    viewModel.isRefreshingQuota
+                                        ? .linear(duration: 0.85).repeatForever(autoreverses: false)
+                                        : .default,
+                                    value: viewModel.isRefreshingQuota
+                                )
+                        }
+                        .buttonStyle(LunarVibrancyIconButtonStyle())
+                        .disabled(viewModel.isRefreshingQuota)
+                        .help("Refresh Codex quota")
+                        .accessibilityLabel("Refresh Codex quota")
+                        .padding(.trailing, -5)
+                        .layoutPriority(1)
                     }
-                    .buttonStyle(LunarVibrancyIconButtonStyle())
-                    .disabled(viewModel.isRefreshingQuota)
-                    .help("Refresh Codex quota")
-                    .accessibilityLabel("Refresh Codex quota")
-                    .padding(.trailing, -5)
-                    .layoutPriority(1)
+
+                    if !resetEntries.isEmpty {
+                        quotaResetScheduleList(
+                            entries: resetEntries,
+                            showsWindowLabel: displayWindows.count > 1,
+                            palette: palette
+                        )
+                    }
                 }
 
                 if isAccountPickerExpanded && viewModel.chatGPTQuotas.count > 1 {
@@ -250,6 +269,30 @@ struct MenuBarPanelView: View {
         }
     }
 
+    private func quotaResetScheduleList(
+        entries: [(entry: ChatGPTQuotaWindowEntry, schedule: String)],
+        showsWindowLabel: Bool,
+        palette: LunarPalette
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            ForEach(entries, id: \.entry.id) { item in
+                HStack(spacing: 6) {
+                    if showsWindowLabel {
+                        Text(item.entry.shortLabel)
+                            .font(LunarTypography.metricDigit(size: 10.5, weight: .semibold))
+                            .foregroundStyle(palette.panelTextSecondary)
+                            .frame(minWidth: 20, alignment: .leading)
+                    }
+                    Text(item.schedule)
+                        .font(LunarTypography.metricDigit(size: 10.5, weight: .medium))
+                        .foregroundStyle(palette.panelTextTertiary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+            }
+        }
+    }
+
     private func compactQuotaMetric(
         entry: ChatGPTQuotaWindowEntry,
         palette: LunarPalette
@@ -285,8 +328,8 @@ struct MenuBarPanelView: View {
         var lines: [String] = [accountTooltip(account: account)]
         for entry in windows {
             let pct = LunarFormatting.percentString(entry.window.remainingPercent)
-            if let countdown = LunarFormatting.resetCountdownString(for: entry.window, now: viewModel.panelNow) {
-                lines.append("\(entry.shortLabel): \(pct) remaining · Resets \(countdown)")
+            if let schedule = LunarFormatting.resetScheduleString(for: entry.window, now: viewModel.panelNow) {
+                lines.append("\(entry.shortLabel): \(pct) remaining · \(schedule)")
             } else {
                 lines.append("\(entry.shortLabel): \(pct) remaining")
             }
