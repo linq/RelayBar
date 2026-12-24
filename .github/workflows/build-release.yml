@@ -18,7 +18,7 @@ concurrency:
 jobs:
   build:
     name: Test and package macOS Apple Silicon
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 30
     env:
       APP_BUILD_NUMBER: ${{ github.run_number }}
